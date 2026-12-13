@@ -1,0 +1,25 @@
+#dependencies
+node_modules/
+
+#build output
+dist/
+build/
+*.tsbuildinfo
+
+#testing
+converage/
+
+#environment variables
+.env
+.env.*
+!.env.example
+
+#logs
+*.log
+
+#os files
+.DS_Store
+Thumbs.db
+
+#local settings
+.idea/

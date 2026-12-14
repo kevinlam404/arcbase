@@ -4,7 +4,10 @@
   "private": true,
   "description": "an open-source foundational architecture knowledge base for ai agents/sub agents",
   "type": "module",
-  "scripts": {},
+  "scripts": {
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm -r run typecheck"
+  },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "typescript": "^7.0.2"

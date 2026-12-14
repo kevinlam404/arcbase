@@ -1,4 +1,3 @@
-/* categories of engineering knowledge within arcbase registry */
 export const PACKAGE_TYPES = [
     "product",
     "architecture",

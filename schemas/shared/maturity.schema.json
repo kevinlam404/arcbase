@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/shared/maturity.schema.json",
+  "title": "Maturity",
+  "description": "the maturity level of an arcbase knowledge package or engineering rule.",
+  "type": "string",
+  "enum": [
+    "draft",
+    "reviewed",
+    "verified",
+    "benchmarked",
+    "production-evidenced"
+  ]
+}

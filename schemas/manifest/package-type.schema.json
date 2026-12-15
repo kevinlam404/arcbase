@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/manifest/package-type.schema.json",
+  "title": "Package Type",
+  "description": "supported categories of arcbase engineering knowledge packages.",
+  "type": "string",
+  "enum": [
+    "product",
+    "architecture",
+    "feature",
+    "engineering",
+    "stack"
+  ]
+}

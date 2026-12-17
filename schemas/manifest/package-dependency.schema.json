@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/manifest/package-dependency.schema.json",
+  "title": "Package Dependency",
+  "description": "a dependency on another arcbase knowledge package.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "unique identifier of the required package."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "required semantic version or version range."
+    }
+  },
+  "required": ["id", "version"],
+  "additionalProperties": false
+}

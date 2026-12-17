@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/manifest/package-compatibility.schema.json",
+  "title": "Package Compatibility",
+  "description": "declares compatibility with a technology and its supported version range.",
+  "type": "object",
+  "properties": {
+    "stack": {
+      "type": "string",
+      "minLength": 1,
+      "description": "supported technology identifier."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "supported technology version or version range."
+    }
+  },
+  "required": ["stack", "version"],
+  "additionalProperties": false
+}

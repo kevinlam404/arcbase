@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/rules/rule-source.schema.json",
+  "title": "Rule Source",
+  "description": "reference supporting an arcbase rule.",
+  "type": "object",
+  "properties": {
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 1
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "accessedAt": {
+      "type": "string",
+      "format": "date"
+    }
+  },
+  "required": ["title", "url"],
+  "additionalProperties": false
+}

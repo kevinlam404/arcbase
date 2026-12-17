@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/rules/resource-impact.schema.json",
+  "title": "Resource Impact",
+  "description": "describes the computational and operational implications of an arcbase rule.",
+  "type": "object",
+  "properties": {
+    "timeComplexity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "spaceComplexity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cpu": {
+      "type": "string",
+      "minLength": 1
+    },
+    "memory": {
+      "type": "string",
+      "minLength": 1
+    },
+    "network": {
+      "type": "string",
+      "minLength": 1
+    },
+    "disk": {
+      "type": "string",
+      "minLength": 1
+    },
+    "database": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "minProperties": 1,
+  "additionalProperties": false
+}

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/rules/rule-category.schema.json",
+  "title": "Rule Category",
+  "description": "defines the nature of an arcbase rule.",
+  "type": "string",
+  "enum": [
+    "mandatory",
+    "architectural",
+    "recommendation"
+  ]
+}

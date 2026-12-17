@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/rules/verification-method.schema.json",
+  "title": "Verification Method",
+  "description": "supported methods for verifying arcbase rules.",
+  "type": "string",
+  "enum": [
+    "static-analysis",
+    "unit-test",
+    "integration-test",
+    "benchmark",
+    "profiling",
+    "manual-review"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/rules/rule-verification.schema.json",
+  "title": "Rule Verification",
+  "description": "defines how an arcbase rule can be verified.",
+  "type": "object",
+  "properties": {
+    "method": {
+      "$ref": "./verification-method.schema.json"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "validatorId": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": ["method", "description"],
+  "additionalProperties": false
+}

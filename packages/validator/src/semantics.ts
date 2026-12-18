@@ -1,0 +1,132 @@
+import semver from "semver";
+
+import { PACKAGE_TYPES } from "@arcbase/core";
+
+import type {
+  PackageManifest,
+  EngineeringRule,
+} from "@arcbase/core";
+
+import type { ValidationError } from "./errors.js";
+
+const PACKAGE_ID_PATTERN =
+  /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+const RULE_ID_PATTERN =
+  /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/;
+
+const packageTypes = new Set<string>(PACKAGE_TYPES);
+
+function isValidPackageId(id: string): boolean {
+  if (!PACKAGE_ID_PATTERN.test(id)) {
+    return false;
+  }
+
+  return packageTypes.has(id.slice(0, id.indexOf("/")));
+}
+
+function isValidVersion(version: string): boolean {
+  return (
+    version === version.trim() &&
+    /^\d/.test(version) &&
+    semver.valid(version) !== null
+  );
+}
+
+function isValidVersionRange(version: string): boolean {
+  return version.trim().length > 0 && semver.validRange(version) !== null;
+}
+
+export function validateManifestSemantics(
+  manifest: PackageManifest,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+
+  if (!isValidPackageId(manifest.id)) {
+    errors.push({
+      path: "/id",
+      message: "Invalid package identifier or unsupported package type.",
+      keyword: "packageId",
+    });
+  } else if (!manifest.id.startsWith(`${manifest.type}/`)) {
+    errors.push({
+      path: "/id",
+      message: "Package identifier must match its declared type.",
+      keyword: "typeMismatch",
+    });
+  }
+
+  if (!isValidVersion(manifest.version)) {
+    errors.push({
+      path: "/version",
+      message: "Invalid semantic version.",
+      keyword: "semver",
+    });
+  }
+
+  const dependencies = new Set<string>();
+
+  for (const [index, dependency] of manifest.dependencies.entries()) {
+    const path = `/dependencies/${index}`;
+
+    if (!isValidPackageId(dependency.id)) {
+      errors.push({
+        path: `${path}/id`,
+        message: "Invalid dependency identifier or unsupported package type.",
+        keyword: "packageId",
+      });
+    }
+
+    if (dependency.id === manifest.id) {
+      errors.push({
+        path: `${path}/id`,
+        message: "A package cannot depend on itself.",
+        keyword: "selfDependency",
+      });
+    }
+
+    if (dependencies.has(dependency.id)) {
+      errors.push({
+        path: `${path}/id`,
+        message: `Duplicate dependency: ${dependency.id}.`,
+        keyword: "duplicateDependency",
+      });
+    }
+
+    dependencies.add(dependency.id);
+
+    if (!isValidVersionRange(dependency.version)) {
+      errors.push({
+        path: `${path}/version`,
+        message: "Invalid dependency version range.",
+        keyword: "versionRange",
+      });
+    }
+  }
+
+  return errors;
+}
+
+export function validateRuleSemantics(
+  rule: EngineeringRule,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
+
+  if (!RULE_ID_PATTERN.test(rule.id)) {
+    errors.push({
+      path: "/id",
+      message: "Invalid rule identifier.",
+      keyword: "ruleId",
+    });
+  }
+
+  if (!isValidVersion(rule.version)) {
+    errors.push({
+      path: "/version",
+      message: "Invalid semantic version.",
+      keyword: "semver",
+    });
+  }
+
+  return errors;
+}

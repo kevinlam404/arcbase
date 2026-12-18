@@ -1,6 +1,8 @@
 import { createRequire } from "node:module";
 import { Ajv2020 } from "ajv/dist/2020.js";
 
+import { registerSchemas } from "./register-schemas.js";
+
 const require = createRequire(import.meta.url);
 
 const addFormats = require("ajv-formats") as
@@ -17,6 +19,8 @@ export function createValidator(): Ajv2020 {
   });
 
   addFormats(validator);
+
+  registerSchemas(validator);
 
   return validator;
 }

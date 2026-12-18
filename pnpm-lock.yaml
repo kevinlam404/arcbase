@@ -17,6 +17,15 @@ importers:
 
   packages/core: {}
 
+  packages/registry:
+    dependencies:
+      '@arcbase/core':
+        specifier: workspace:*
+        version: link:../core
+      '@arcbase/validator':
+        specifier: workspace:*
+        version: link:../validator
+
   packages/validator:
     dependencies:
       '@arcbase/core':

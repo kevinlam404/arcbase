@@ -64,6 +64,36 @@ export function validateManifestSemantics(
     });
   }
 
+  for (const [index, id] of manifest.rules.entries()) {
+    if (!RULE_ID_PATTERN.test(id)) {
+      errors.push({
+        path: `/rules/${index}`,
+        message: "Invalid rule identifier.",
+        keyword: "ruleId",
+      });
+    }
+  }
+
+  for (const [index, id] of manifest.conflicts.entries()) {
+    if (!isValidPackageId(id)) {
+      errors.push({
+        path: `/conflicts/${index}`,
+        message: "Invalid conflicting package identifier.",
+        keyword: "packageId",
+      });
+    }
+  }
+
+  for (const [index, { version }] of manifest.compatibility.entries()) {
+    if (!isValidVersionRange(version)) {
+      errors.push({
+        path: `/compatibility/${index}/version`,
+        message: "Invalid compatibility version range.",
+        keyword: "versionRange",
+      });
+    }
+  }
+
   const dependencies = new Set<string>();
 
   for (const [index, dependency] of manifest.dependencies.entries()) {

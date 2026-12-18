@@ -1,3 +1,4 @@
+import type { Result } from "@arcbase/core";
 import type { ErrorObject } from "ajv";
 
 export interface ValidationError {
@@ -6,9 +7,7 @@ export interface ValidationError {
   readonly keyword: string;
 }
 
-export type ValidationResult<T> =
-  | { readonly success: true; readonly data: T }
-  | { readonly success: false; readonly errors: readonly ValidationError[] };
+export type ValidationResult<T> = Result<T, { errors: readonly ValidationError[] }>;
 
 export function schemaError(error: ErrorObject): ValidationError {
   const { keyword, params, instancePath } = error;

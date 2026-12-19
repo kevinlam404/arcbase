@@ -3,3 +3,5 @@ export type {
   RegistryErrorCode,
   RegistryResult,
 } from "./errors.js";
+
+export { loadManifest } from "./loader.js";

@@ -17,7 +17,7 @@ const RULE_ID_PATTERN =
 
 const packageTypes = new Set<string>(PACKAGE_TYPES);
 
-function isValidPackageId(id: string): boolean {
+export function isValidPackageId(id: string): boolean {
   if (!PACKAGE_ID_PATTERN.test(id)) {
     return false;
   }

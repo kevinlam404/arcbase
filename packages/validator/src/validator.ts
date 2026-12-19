@@ -1,4 +1,4 @@
-import type { EngineeringRule, PackageManifest } from "@arcbase/core";
+import type { EngineeringRule, HarnessComponents, HarnessManifest, PackageManifest } from "@arcbase/core";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import formats from "ajv-formats";
 
@@ -8,7 +8,19 @@ import {
   type ValidationResult,
 } from "./errors.js";
 
-import { manifestId, registerSchemas, ruleId } from "./schemas.js";
+import {
+  type HarnessDocuments,
+  validateHarnessReferences,
+  validateHarnessManifestSemantics,
+} from "./harness.js";
+
+import {
+  harnessManifestId,
+  harnessComponentsId,
+  manifestId,
+  registerSchemas,
+  ruleId,
+} from "./schemas.js";
 
 import {
   validateManifestSemantics,
@@ -78,6 +90,17 @@ function validationFunctions() {
   }
 
   return {
+    validateHarnessManifest: (data: unknown) =>
+      validate<HarnessManifest>(harnessManifestId, data, validateHarnessManifestSemantics),
+
+    validateHarnessComponents(data: unknown): ValidationResult<HarnessComponents> {
+      const result = validate<HarnessDocuments>(harnessComponentsId, data, validateHarnessReferences);
+      if (!result.success) return result;
+
+      const { tools, ...components } = result.data;
+      return { success: true, data: { ...components, tools: tools.tools } };
+    },
+
     validateManifest: (data: unknown) =>
       validate<PackageManifest>(
         manifestId,
@@ -94,4 +117,9 @@ function validationFunctions() {
   };
 }
 
-export const { validateManifest, validateRule } = validationFunctions();
+export const {
+  validateManifest,
+  validateRule,
+  validateHarnessManifest,
+  validateHarnessComponents,
+} = validationFunctions();

@@ -4,5 +4,5 @@ export type {
   RegistryResult,
 } from "./errors.js";
 
-export { loadManifest, loadPackage, loadRule } from "./loader.js";
-export { discoverPackages } from "./discovery.js";
+export { loadHarness, loadHarnessManifest, loadManifest, loadPackage, loadRule } from "./loader.js";
+export { discoverHarnesses, discoverPackages } from "./discovery.js";

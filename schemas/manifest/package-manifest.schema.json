@@ -35,8 +35,7 @@
       "type": "array",
       "items": {
         "$ref": "./package-dependency.schema.json"
-      },
-      "uniqueItems": true
+      }
     },
     "compatibility": {
       "type": "array",

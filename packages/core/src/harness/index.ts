@@ -1,4 +1,16 @@
-export type { HarnessDomain } from "./domain.js";
+export type {
+  HarnessComponents,
+  HarnessRequirements,
+  HarnessManifest,
+  LoadedHarness,
+} from "./harness.js";
+
+export type {
+  HarnessDomain,
+  HarnessMode,
+  HarnessWorkflow,
+  HarnessOutput,
+} from "./domain.js";
 
 export { TOOL_TYPES } from "./tools.js";
 export type { ToolType, NativeTool, McpTool, HarnessTool } from "./tools.js";
@@ -48,3 +60,10 @@ export type {
   MemoryIntegrity,
   HarnessMemory,
 } from "./memory.js";
+
+export { VERIFICATION_TRIGGERS } from "./verification.js";
+export type {
+  VerificationTrigger,
+  VerificationCheck,
+  HarnessVerification,
+} from "./verification.js";

@@ -72,6 +72,9 @@ resources:
   maxCostUsd: 5
 
 controls:
+  planning:
+    fileCountThreshold: 3
+    publicInterfaceChanges: true
   filesystem:
     scope: workspace
     deniedReadPaths: ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"]
@@ -93,10 +96,6 @@ controls:
       - { id: project.typecheck, executable: pnpm, args: [typecheck] }
       - { id: project.build, executable: pnpm, args: [build] }
       - { id: project.test, executable: pnpm, args: [test] }
-  verification:
-    afterEdit: [project.typecheck]
-    beforeCompletion: [project.build, project.test, git.diff]
-    requirePassingChecks: true
   recovery:
     checkpointBeforeEdit: true
     strategy: git-worktree

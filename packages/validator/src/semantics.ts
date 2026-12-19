@@ -25,11 +25,15 @@ export function isValidPackageId(id: string): boolean {
   return packageTypes.has(id.slice(0, id.indexOf("/")));
 }
 
+export function isValidHarnessId(id: string): boolean {
+  return PACKAGE_ID_PATTERN.test(id) && id.startsWith("harness/");
+}
+
 export function isValidRuleId(id: string): boolean {
   return RULE_ID_PATTERN.test(id);
 }
 
-function isValidVersion(version: string): boolean {
+export function isValidVersion(version: string): boolean {
   return (
     version === version.trim() &&
     /^\d/.test(version) &&
@@ -37,7 +41,7 @@ function isValidVersion(version: string): boolean {
   );
 }
 
-function isValidVersionRange(version: string): boolean {
+export function isValidVersionRange(version: string): boolean {
   return version.trim().length > 0 && semver.validRange(version) !== null;
 }
 
@@ -98,6 +102,13 @@ export function validateManifestSemantics(
     }
   }
 
+  return errors.concat(validateDependencies(manifest));
+}
+
+export function validateDependencies(
+  manifest: Pick<PackageManifest, "id" | "dependencies">,
+): ValidationError[] {
+  const errors: ValidationError[] = [];
   const dependencies = new Set<string>();
 
   for (const [index, dependency] of manifest.dependencies.entries()) {

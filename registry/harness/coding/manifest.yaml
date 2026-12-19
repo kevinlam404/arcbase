@@ -1,0 +1,39 @@
+schemaVersion: "1.0"
+
+id: harness/coding
+name: Coding
+type: harness
+version: "0.1.0"
+maturity: draft
+license: MIT
+
+description: >
+  A coding agent harness for software development,
+  codebase analysis, debugging, review and implementation.
+
+components:
+  domain: domain.yaml
+  tools: tools.yaml
+  guardrails: guardrails.yaml
+  context: context.yaml
+  memory: memory.yaml
+  verification: verification.yaml
+
+requires:
+  runtime: ">=0.1.0"
+  capabilities:
+    - tool-calling
+    - sandbox
+    - policy-enforcement
+    - verification
+  optionalCapabilities:
+    - mcp
+    - prompt-caching
+
+dependencies: []
+
+tags:
+  - coding
+  - software-development
+  - debugging
+  - code-review

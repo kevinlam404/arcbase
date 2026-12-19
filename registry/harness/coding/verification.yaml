@@ -1,0 +1,20 @@
+checks:
+  - id: typecheck
+    commandId: project.typecheck
+    trigger: after-edit
+    required: true
+
+  - id: build
+    commandId: project.build
+    trigger: before-completion
+    required: true
+
+  - id: tests
+    commandId: project.test
+    trigger: before-completion
+    required: true
+
+  - id: diff
+    commandId: git.diff
+    trigger: before-completion
+    required: true

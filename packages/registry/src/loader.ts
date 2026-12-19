@@ -1,8 +1,18 @@
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import type { EngineeringRule, LoadedPackage, PackageManifest } from "@arcbase/core";
+import type {
+  EngineeringRule,
+  HarnessManifest,
+  LoadedHarness,
+  LoadedPackage,
+  PackageManifest,
+} from "@arcbase/core";
 import {
+  isValidHarnessId,
   isValidPackageId,
+  type ValidationResult,
+  validateHarnessComponents,
+  validateHarnessManifest,
   isValidRuleId,
   parseYaml,
   validateManifest,
@@ -16,7 +26,7 @@ const MAX_RULES_PER_LOAD = 256;
 async function readRegistryFile(
   root: string,
   segments: readonly string[],
-  missingCode: "PACKAGE_NOT_FOUND" | "RULE_NOT_FOUND",
+  missingCode: "PACKAGE_NOT_FOUND" | "RULE_NOT_FOUND" | "HARNESS_NOT_FOUND" | "COMPONENT_NOT_FOUND",
 ): Promise<RegistryResult<string>> {
   const parts = [...segments];
   const path = parts.join("/");
@@ -170,55 +180,107 @@ export async function loadManifest(
     };
   }
 
-  const segments = [...packageId.split("/"), "manifest.yaml"];
-  const path = segments.join("/");
+  return readManifest(root, packageId, "PACKAGE_NOT_FOUND", validateManifest);
+}
 
-  const file = await readRegistryFile(root, segments, "PACKAGE_NOT_FOUND");
-
-  if (!file.success) {
-    return file;
-  }
-
-  const parsed = parseYaml(file.data);
-
-  if (!parsed.success) {
+export async function loadHarnessManifest(
+  root: string,
+  id: string,
+): Promise<RegistryResult<HarnessManifest>> {
+  if (!isValidHarnessId(id)) {
     return {
       success: false,
-      error: {
-        code: "INVALID_MANIFEST",
-        message: "Failed to parse package manifest.",
-        path,
-        details: parsed.errors,
-      },
+      error: { code: "INVALID_HARNESS_ID", message: "Invalid harness identifier.", path: id },
     };
   }
 
-  const manifest = validateManifest(parsed.data);
+  return readManifest(root, id, "HARNESS_NOT_FOUND", validateHarnessManifest);
+}
 
+async function readManifest<T extends PackageManifest | HarnessManifest>(
+  root: string,
+  id: string,
+  missingCode: "PACKAGE_NOT_FOUND" | "HARNESS_NOT_FOUND",
+  validate: (data: unknown) => ValidationResult<T>,
+): Promise<RegistryResult<T>> {
+  const segments = [...id.split("/"), "manifest.yaml"];
+  const path = segments.join("/");
+  const file = await readRegistryFile(root, segments, missingCode);
+  if (!file.success) return file;
+
+  const parsed = parseYaml(file.data);
+  const manifest = parsed.success ? validate(parsed.data) : parsed;
   if (!manifest.success) {
     return {
       success: false,
       error: {
         code: "INVALID_MANIFEST",
-        message: "Package manifest failed validation.",
+        message: parsed.success ? "Manifest failed validation." : "Failed to parse manifest.",
         path,
         details: manifest.errors,
       },
     };
   }
 
-  if (manifest.data.id !== packageId) {
+  if (manifest.data.id !== id) {
     return {
       success: false,
       error: {
         code: "INVALID_MANIFEST",
-        message: "Manifest ID does not match the requested package.",
+        message: "Manifest ID does not match the requested directory.",
         path,
       },
     };
   }
 
   return manifest;
+}
+
+export async function loadHarness(
+  root: string,
+  id: string,
+): Promise<RegistryResult<LoadedHarness>> {
+  const manifest = await loadHarnessManifest(root, id);
+  if (!manifest.success) return manifest;
+
+  const files = Object.entries(manifest.data.components);
+  const documents: Record<string, unknown> = {};
+  for (const [name, filename] of files) {
+    const segments = [...id.split("/"), ...filename.split("/")];
+    const file = await readRegistryFile(root, segments, "COMPONENT_NOT_FOUND");
+    if (!file.success) return file;
+
+    const parsed = parseYaml(file.data);
+    if (!parsed.success) {
+      return {
+        success: false,
+        error: {
+          code: "INVALID_COMPONENT",
+          message: `Failed to parse ${name}.`,
+          path: segments.join("/"),
+          details: parsed.errors,
+        },
+      };
+    }
+    documents[name] = parsed.data;
+  }
+
+  const components = validateHarnessComponents(documents);
+  if (!components.success) {
+    const first = components.errors[0]?.path.split("/")[1];
+    const file = files.find(([name]) => name === first);
+    return {
+      success: false,
+      error: {
+        code: "INVALID_COMPONENT",
+        message: "Harness components failed validation.",
+        path: file ? `${id}/${file[1]}` : id,
+        details: components.errors,
+      },
+    };
+  }
+
+  return { success: true, data: { manifest: manifest.data, ...components.data } };
 }
 
 export async function loadRule(

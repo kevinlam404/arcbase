@@ -4,9 +4,13 @@ import type { Ajv2020 } from "ajv/dist/2020.js";
 const directory = new URL("../../../schemas/", import.meta.url);
 const base = "https://arcbase.dev/schemas/";
 const manifest = "manifest/package-manifest.schema.json";
+const harnessManifest = "harness/manifest.schema.json";
+const harnessComponents = "harness/components.schema.json";
 const rule = "rules/engineering-rule.schema.json";
 
 export const manifestId = base + manifest;
+export const harnessManifestId = base + harnessManifest;
+export const harnessComponentsId = base + harnessComponents;
 export const ruleId = base + rule;
 
 const paths = [
@@ -15,6 +19,8 @@ const paths = [
   "manifest/package-dependency.schema.json",
   "manifest/package-compatibility.schema.json",
   manifest,
+  harnessManifest,
+  harnessComponents,
   "rules/rule-category.schema.json",
   "rules/rule-severity.schema.json",
   "rules/verification-method.schema.json",

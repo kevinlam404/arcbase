@@ -1,15 +1,25 @@
 import { opendir } from "node:fs/promises";
 import { join } from "node:path";
-import { PACKAGE_TYPES, type PackageManifest } from "@arcbase/core";
+import { PACKAGE_TYPES, type HarnessManifest, type PackageManifest } from "@arcbase/core";
 import type { RegistryResult } from "./errors.js";
-import { loadManifest } from "./loader.js";
+import { loadHarnessManifest, loadManifest } from "./loader.js";
 
 const MAX_DISCOVERY_ENTRIES = 1024;
 
-export async function discoverPackages(
+export function discoverPackages(root: string): Promise<RegistryResult<readonly PackageManifest[]>> {
+  return discover(root, PACKAGE_TYPES, loadManifest);
+}
+
+export function discoverHarnesses(root: string): Promise<RegistryResult<readonly HarnessManifest[]>> {
+  return discover(root, ["harness"], loadHarnessManifest);
+}
+
+async function discover<T>(
   root: string,
-): Promise<RegistryResult<readonly PackageManifest[]>> {
-  const packageIds: string[] = [];
+  types: readonly string[],
+  load: (root: string, id: string) => Promise<RegistryResult<T>>,
+): Promise<RegistryResult<readonly T[]>> {
+  const ids: string[] = [];
   const directories = ["."];
   let entriesRead = 0;
 
@@ -29,7 +39,7 @@ export async function discoverPackages(
           };
         }
 
-        if (atRoot && !PACKAGE_TYPES.some(type => type === entry.name)) continue;
+        if (atRoot && !types.includes(entry.name)) continue;
         if (entry.name.startsWith(".")) continue;
 
         const path = atRoot ? entry.name : `${directory}/${entry.name}`;
@@ -42,7 +52,7 @@ export async function discoverPackages(
 
         if (!entry.isDirectory()) continue;
         if (atRoot) directories.push(entry.name);
-        else packageIds.push(path);
+        else ids.push(path);
       }
     } catch {
       return {
@@ -56,9 +66,9 @@ export async function discoverPackages(
     }
   }
 
-  const manifests: PackageManifest[] = [];
-  for (const packageId of packageIds.sort()) {
-    const manifest = await loadManifest(root, packageId);
+  const manifests: T[] = [];
+  for (const id of ids.sort()) {
+    const manifest = await load(root, id);
     if (!manifest.success) return manifest;
     manifests.push(manifest.data);
   }

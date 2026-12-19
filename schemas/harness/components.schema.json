@@ -1,0 +1,408 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/harness/components.schema.json",
+  "type": "object",
+  "properties": {
+    "domain": {"$ref": "#/$defs/domain"},
+    "tools": {"$ref": "#/$defs/tools"},
+    "guardrails": {"$ref": "#/$defs/guardrails"},
+    "context": {"$ref": "#/$defs/context"},
+    "memory": {"$ref": "#/$defs/memory"},
+    "verification": {"$ref": "#/$defs/verification"}
+  },
+  "required": ["domain", "tools", "guardrails", "context", "memory", "verification"],
+  "additionalProperties": false,
+  "$defs": {
+    "domain": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "pattern": "\\S"},
+        "name": {"type": "string", "pattern": "\\S"},
+        "description": {"type": "string", "pattern": "\\S"},
+        "principles": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true},
+        "defaultMode": {"type": "string", "pattern": "\\S"},
+        "modes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_-]*$"},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "description": {"type": "string", "pattern": "\\S"},
+              "tools": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true},
+              "readOnly": {"type": "boolean"},
+              "prompt": {"type": "string", "pattern": "\\S"}
+            },
+            "required": ["description", "tools", "readOnly"],
+            "additionalProperties": false
+          }
+        },
+        "workflow": {
+          "type": "object",
+          "properties": {"stages": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true}},
+          "required": ["stages"],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "finalReport": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true},
+            "verbosity": {"enum": ["concise", "standard", "detailed"]}
+          },
+          "required": ["finalReport", "verbosity"],
+          "additionalProperties": false
+        },
+        "packages": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true},
+        "skills": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true}
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "principles",
+        "defaultMode",
+        "modes",
+        "workflow",
+        "output",
+        "packages",
+        "skills"
+      ],
+      "additionalProperties": false
+    },
+    "tools": {
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string", "pattern": "\\S"},
+                  "group": {"type": "string", "pattern": "\\S"},
+                  "enabled": {"type": "boolean"},
+                  "type": {"const": "native"}
+                },
+                "required": ["id", "group", "enabled", "type"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string", "pattern": "\\S"},
+                  "group": {"type": "string", "pattern": "\\S"},
+                  "enabled": {"type": "boolean"},
+                  "type": {"const": "mcp"},
+                  "server": {"type": "string", "pattern": "\\S"}
+                },
+                "required": ["id", "group", "enabled", "type", "server"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "required": ["tools"],
+      "additionalProperties": false
+    },
+    "guardrails": {
+      "type": "object",
+      "properties": {
+        "defaultEffect": {"const": "deny"},
+        "policies": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string", "pattern": "\\S"},
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "type": {"enum": ["group", "tool", "action"]},
+                      "id": {"type": "string", "pattern": "\\S"}
+                    },
+                    "required": ["type", "id"],
+                    "additionalProperties": false
+                  },
+                  "effect": {"enum": ["allow", "deny"]}
+                },
+                "required": ["id", "target", "effect"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string", "pattern": "\\S"},
+                  "target": {
+                    "type": "object",
+                    "properties": {
+                      "type": {"enum": ["group", "tool", "action"]},
+                      "id": {"type": "string", "pattern": "\\S"}
+                    },
+                    "required": ["type", "id"],
+                    "additionalProperties": false
+                  },
+                  "effect": {"const": "require-approval"},
+                  "approver": {"const": "owner"}
+                },
+                "required": ["id", "target", "effect", "approver"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "maxTurns": {"type": "integer", "minimum": 1},
+            "maxToolCalls": {"type": "integer", "minimum": 1},
+            "maxRepeatedFailures": {"type": "integer", "minimum": 1},
+            "taskTimeoutMs": {"type": "integer", "minimum": 1},
+            "maxInputTokens": {"type": "integer", "minimum": 1},
+            "maxOutputTokens": {"type": "integer", "minimum": 1},
+            "maxContextTokens": {"type": "integer", "minimum": 1},
+            "maxToolOutputBytes": {"type": "integer", "minimum": 1},
+            "maxCostUsd": {"type": "number", "minimum": 0}
+          },
+          "required": [
+            "maxTurns",
+            "maxToolCalls",
+            "maxRepeatedFailures",
+            "taskTimeoutMs",
+            "maxInputTokens",
+            "maxOutputTokens",
+            "maxContextTokens",
+            "maxToolOutputBytes"
+          ],
+          "additionalProperties": false
+        },
+        "controls": {
+          "type": "object",
+          "properties": {
+            "execution": {
+              "type": "object",
+              "properties": {
+                "allowedCommands": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {"type": "string", "pattern": "\\S"},
+                      "executable": {"type": "string", "pattern": "\\S"},
+                      "args": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["id", "executable", "args"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "required": ["defaultEffect", "policies", "resources"],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "pattern": "\\S"},
+              "layer": {"enum": ["system", "domain", "environment", "tools", "memory", "task", "history"]},
+              "priority": {"type": "integer", "minimum": 0},
+              "maxTokens": {"type": "integer", "minimum": 1},
+              "required": {"type": "boolean"},
+              "retrieval": {"enum": ["static", "relevance", "recency", "hybrid"]},
+              "loading": {"enum": ["eager", "on-demand", "relevant"]},
+              "disclosure": {"enum": ["reference", "summary", "full"]}
+            },
+            "required": ["id", "layer", "priority", "maxTokens", "required", "retrieval", "loading", "disclosure"],
+            "additionalProperties": false
+          }
+        },
+        "reservedOutputTokens": {"type": "integer", "minimum": 1},
+        "compaction": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "threshold": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+            "strategies": {
+              "type": "array",
+              "items": {"enum": ["deduplicate", "clear-tool-results", "prune-irrelevant", "summarize-history"]},
+              "uniqueItems": true
+            },
+            "preserveRecentTurns": {"type": "integer", "minimum": 0},
+            "preserveSources": {"type": "array", "items": {"type": "string", "pattern": "\\S"}, "uniqueItems": true}
+          },
+          "required": ["enabled", "threshold", "strategies", "preserveRecentTurns", "preserveSources"],
+          "additionalProperties": false
+        },
+        "toolOutput": {
+          "type": "object",
+          "properties": {
+            "maxTokens": {"type": "integer", "minimum": 1},
+            "defaultDetail": {"enum": ["concise", "detailed"]},
+            "pagination": {"type": "boolean"},
+            "preserveErrors": {"type": "boolean"}
+          },
+          "required": ["maxTokens", "defaultDetail", "pagination", "preserveErrors"],
+          "additionalProperties": false
+        },
+        "integrity": {
+          "type": "object",
+          "properties": {
+            "trackProvenance": {"const": true},
+            "separateInstructionsFromData": {"const": true},
+            "detectConflicts": {"type": "boolean"},
+            "filterSensitiveData": {"type": "boolean"},
+            "deduplicateSources": {"type": "boolean"}
+          },
+          "required": [
+            "trackProvenance",
+            "separateInstructionsFromData",
+            "detectConflicts",
+            "filterSensitiveData",
+            "deduplicateSources"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": ["sources", "reservedOutputTokens", "compaction", "toolOutput", "integrity"],
+      "additionalProperties": false
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "scopes": {
+          "type": "object",
+          "properties": {
+            "session": {"$ref": "#/$defs/scope"},
+            "user": {"$ref": "#/$defs/scope"},
+            "project": {"$ref": "#/$defs/scope"},
+            "organization": {"$ref": "#/$defs/scope"}
+          },
+          "required": ["session", "user", "project", "organization"],
+          "additionalProperties": false
+        },
+        "retrieval": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "contextSourceId": {"type": "string", "pattern": "\\S"},
+              "scope": {"enum": ["session", "user", "project", "organization"]},
+              "maxResults": {"type": "integer", "minimum": 1},
+              "loadIndexAtSessionStart": {"type": "boolean"},
+              "loadDetailsOnDemand": {"type": "boolean"},
+              "excludeExpired": {"const": true},
+              "deduplicate": {"type": "boolean"}
+            },
+            "required": [
+              "contextSourceId",
+              "scope",
+              "maxResults",
+              "loadIndexAtSessionStart",
+              "loadDetailsOnDemand",
+              "excludeExpired",
+              "deduplicate"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "maintenance": {
+          "type": "object",
+          "properties": {
+            "trigger": {"enum": ["manual", "session-end"]},
+            "pruneExpired": {"type": "boolean"},
+            "reviewAfterDays": {"type": "integer", "minimum": 1},
+            "onConflict": {"enum": ["require-review", "reject"]}
+          },
+          "required": ["trigger", "pruneExpired", "reviewAfterDays", "onConflict"],
+          "additionalProperties": false
+        },
+        "integrity": {
+          "type": "object",
+          "properties": {
+            "validateBeforeWrite": {"const": true},
+            "excludeSecrets": {"const": true},
+            "isolateScopes": {"const": true},
+            "requireVerifiedSources": {"const": true},
+            "injectAsData": {"const": true}
+          },
+          "required": [
+            "validateBeforeWrite",
+            "excludeSecrets",
+            "isolateScopes",
+            "requireVerifiedSources",
+            "injectAsData"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": ["scopes", "retrieval", "maintenance", "integrity"],
+      "additionalProperties": false
+    },
+    "scope": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"enabled": {"const": false}, "writeMode": {"const": "disabled"}},
+          "required": ["enabled", "writeMode"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {"const": true},
+            "writeMode": {"enum": ["automatic", "require-approval", "disabled"]},
+            "allowedTypes": {
+              "type": "array",
+              "items": {"enum": ["episodic", "semantic", "procedural"]},
+              "uniqueItems": true
+            },
+            "retention": {
+              "type": "object",
+              "properties": {
+                "maxEntries": {"type": "integer", "minimum": 1},
+                "maxEntryBytes": {"type": "integer", "minimum": 1},
+                "maxAgeDays": {"type": "integer", "minimum": 1}
+              },
+              "required": ["maxEntries", "maxEntryBytes"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["enabled", "writeMode", "allowedTypes", "retention"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "pattern": "\\S"},
+              "commandId": {"type": "string", "pattern": "\\S"},
+              "trigger": {"enum": ["after-edit", "after-change", "before-completion"]},
+              "required": {"type": "boolean"}
+            },
+            "required": ["id", "commandId", "trigger", "required"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["checks"],
+      "additionalProperties": false
+    }
+  }
+}

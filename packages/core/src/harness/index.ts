@@ -11,3 +11,25 @@ export type {
   ResourceLimits,
   HarnessGuardrails,
 } from "./guardrails.js";
+
+export {
+  CONTEXT_LAYERS,
+  RETRIEVAL_STRATEGIES,
+  LOADING_STRATEGIES,
+  DISCLOSURE_LEVELS,
+  COMPACTION_STRATEGIES,
+  OUTPUT_DETAIL_LEVELS,
+} from "./context.js";
+export type {
+  ContextLayer,
+  RetrievalStrategy,
+  LoadingStrategy,
+  DisclosureLevel,
+  ContextSource,
+  CompactionStrategy,
+  CompactionPolicy,
+  OutputDetailLevel,
+  ToolOutputPolicy,
+  ContextIntegrityPolicy,
+  HarnessContext,
+} from "./context.js";

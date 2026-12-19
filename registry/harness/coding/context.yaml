@@ -1,0 +1,129 @@
+sources:
+  - id: system-instructions
+    layer: system
+    priority: 100
+    maxTokens: 1500
+    required: true
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: project-instructions
+    layer: environment
+    priority: 95
+    maxTokens: 2000
+    required: false
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: active-task
+    layer: task
+    priority: 100
+    maxTokens: 2000
+    required: true
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: tool-definitions
+    layer: tools
+    priority: 90
+    maxTokens: 2000
+    required: true
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: repository-structure
+    layer: environment
+    priority: 75
+    maxTokens: 1000
+    required: false
+    retrieval: static
+    loading: eager
+    disclosure: summary
+
+  - id: relevant-source-files
+    layer: environment
+    priority: 85
+    maxTokens: 7000
+    required: false
+    retrieval: relevance
+    loading: on-demand
+    disclosure: reference
+
+  - id: applicable-rules
+    layer: domain
+    priority: 90
+    maxTokens: 2000
+    required: false
+    retrieval: relevance
+    loading: relevant
+    disclosure: summary
+
+  - id: available-skills
+    layer: domain
+    priority: 70
+    maxTokens: 1000
+    required: false
+    retrieval: relevance
+    loading: relevant
+    disclosure: summary
+
+  - id: recent-tool-results
+    layer: history
+    priority: 80
+    maxTokens: 2500
+    required: false
+    retrieval: recency
+    loading: relevant
+    disclosure: full
+
+  - id: session-history
+    layer: history
+    priority: 70
+    maxTokens: 2500
+    required: false
+    retrieval: hybrid
+    loading: relevant
+    disclosure: summary
+
+  - id: project-memory
+    layer: memory
+    priority: 80
+    maxTokens: 1500
+    required: false
+    retrieval: hybrid
+    loading: relevant
+    disclosure: summary
+
+reservedOutputTokens: 4000
+
+compaction:
+  enabled: true
+  threshold: 0.8
+  strategies:
+    - deduplicate
+    - clear-tool-results
+    - prune-irrelevant
+    - summarize-history
+  preserveRecentTurns: 4
+  preserveSources:
+    - system-instructions
+    - project-instructions
+    - active-task
+    - tool-definitions
+
+toolOutput:
+  maxTokens: 2000
+  defaultDetail: concise
+  pagination: true
+  preserveErrors: true
+
+integrity:
+  trackProvenance: true
+  separateInstructionsFromData: true
+  detectConflicts: true
+  filterSensitiveData: true
+  deduplicateSources: true

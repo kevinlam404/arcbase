@@ -33,3 +33,18 @@ export type {
   ContextIntegrityPolicy,
   HarnessContext,
 } from "./context.js";
+
+export { MEMORY_SCOPES, MEMORY_TYPES, MEMORY_WRITE_MODES } from "./memory.js";
+export type {
+  MemoryScope,
+  MemoryType,
+  MemoryWriteMode,
+  MemorySource,
+  MemoryEntry,
+  MemoryRetention,
+  MemoryScopeConfig,
+  MemoryRetrieval,
+  MemoryMaintenance,
+  MemoryIntegrity,
+  HarnessMemory,
+} from "./memory.js";

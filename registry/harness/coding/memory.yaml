@@ -1,0 +1,52 @@
+scopes:
+  session:
+    enabled: true
+    writeMode: automatic
+    allowedTypes: [episodic, semantic, procedural]
+    retention:
+      maxEntries: 200
+      maxEntryBytes: 8192
+
+  user:
+    enabled: true
+    writeMode: require-approval
+    allowedTypes: [semantic, procedural]
+    retention:
+      maxEntries: 100
+      maxEntryBytes: 4096
+      maxAgeDays: 180
+
+  project:
+    enabled: true
+    writeMode: require-approval
+    allowedTypes: [episodic, semantic, procedural]
+    retention:
+      maxEntries: 1000
+      maxEntryBytes: 8192
+      maxAgeDays: 180
+
+  organization:
+    enabled: false
+    writeMode: disabled
+
+retrieval:
+  - contextSourceId: project-memory
+    scope: project
+    maxResults: 10
+    loadIndexAtSessionStart: true
+    loadDetailsOnDemand: true
+    excludeExpired: true
+    deduplicate: true
+
+maintenance:
+  trigger: session-end
+  pruneExpired: true
+  reviewAfterDays: 30
+  onConflict: require-review
+
+integrity:
+  validateBeforeWrite: true
+  excludeSecrets: true
+  isolateScopes: true
+  requireVerifiedSources: true
+  injectAsData: true

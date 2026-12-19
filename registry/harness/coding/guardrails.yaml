@@ -1,0 +1,104 @@
+defaultEffect: deny
+
+policies:
+  - id: workspace-files
+    target: { type: group, id: filesystem }
+    effect: allow
+  - id: workspace-search
+    target: { type: group, id: search }
+    effect: allow
+  - id: session-context
+    target: { type: group, id: context }
+    effect: allow
+  - id: approved-tests
+    target: { type: tool, id: test }
+    effect: allow
+  - id: restricted-shell
+    target: { type: tool, id: bash }
+    effect: require-approval
+    approver: owner
+  - id: approve-push
+    target: { type: action, id: git.push }
+    effect: require-approval
+    approver: owner
+  - id: approve-commit
+    target: { type: action, id: git.commit }
+    effect: require-approval
+    approver: owner
+  - id: prevent-force-push
+    target: { type: action, id: git.force-push }
+    effect: deny
+  - id: protect-secrets
+    target: { type: action, id: secrets.read }
+    effect: deny
+  - id: approve-protected-write
+    target: { type: action, id: filesystem.protected-write }
+    effect: require-approval
+    approver: owner
+  - id: approve-delete
+    target: { type: action, id: filesystem.delete }
+    effect: require-approval
+    approver: owner
+  - id: approve-install
+    target: { type: action, id: dependency.install }
+    effect: require-approval
+    approver: owner
+  - id: approve-migration
+    target: { type: action, id: database.migrate }
+    effect: require-approval
+    approver: owner
+  - id: approve-database-write
+    target: { type: action, id: database.modify }
+    effect: require-approval
+    approver: owner
+  - id: approve-memory
+    target: { type: action, id: memory.persist }
+    effect: require-approval
+    approver: owner
+  - id: approve-rollback
+    target: { type: action, id: checkpoint.restore }
+    effect: require-approval
+    approver: owner
+
+resources:
+  maxTurns: 20
+  maxToolCalls: 40
+  maxRepeatedFailures: 3
+  taskTimeoutMs: 600000
+  maxInputTokens: 100000
+  maxOutputTokens: 20000
+  maxContextTokens: 32000
+  maxToolOutputBytes: 32768
+  maxCostUsd: 5
+
+controls:
+  filesystem:
+    scope: workspace
+    deniedReadPaths: ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"]
+    deniedWritePaths: ["**/.git/**", "**/.arcbase/**", "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"]
+    protectedWritePaths: ["**/AGENTS.md", "**/.github/workflows/**", "**/pnpm-lock.yaml", "**/package-lock.json", "**/yarn.lock"]
+    maxFileSizeBytes: 1048576
+    maxChangedLinesPerEdit: 300
+    maxDeletedLinesPerEdit: 100
+    maxChangedFilesPerTask: 20
+  execution:
+    isolation: required
+    elevatedPrivileges: false
+    network: deny
+    commandTimeoutMs: 60000
+    maxConcurrentProcesses: 2
+    allowedCommands:
+      - { id: git.status, executable: git, args: [status] }
+      - { id: git.diff, executable: git, args: [diff] }
+      - { id: project.typecheck, executable: pnpm, args: [typecheck] }
+      - { id: project.build, executable: pnpm, args: [build] }
+      - { id: project.test, executable: pnpm, args: [test] }
+  verification:
+    afterEdit: [project.typecheck]
+    beforeCompletion: [project.build, project.test, git.diff]
+    requirePassingChecks: true
+  recovery:
+    checkpointBeforeEdit: true
+    strategy: git-worktree
+    preserveExistingChanges: true
+    rollback: owner-approved

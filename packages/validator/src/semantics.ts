@@ -25,6 +25,10 @@ export function isValidPackageId(id: string): boolean {
   return packageTypes.has(id.slice(0, id.indexOf("/")));
 }
 
+export function isValidRuleId(id: string): boolean {
+  return RULE_ID_PATTERN.test(id);
+}
+
 function isValidVersion(version: string): boolean {
   return (
     version === version.trim() &&
@@ -65,7 +69,7 @@ export function validateManifestSemantics(
   }
 
   for (const [index, id] of manifest.rules.entries()) {
-    if (!RULE_ID_PATTERN.test(id)) {
+    if (!isValidRuleId(id)) {
       errors.push({
         path: `/rules/${index}`,
         message: "Invalid rule identifier.",
@@ -142,7 +146,7 @@ export function validateRuleSemantics(
 ): ValidationError[] {
   const errors: ValidationError[] = [];
 
-  if (!RULE_ID_PATTERN.test(rule.id)) {
+  if (!isValidRuleId(rule.id)) {
     errors.push({
       path: "/id",
       message: "Invalid rule identifier.",

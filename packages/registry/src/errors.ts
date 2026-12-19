@@ -10,6 +10,7 @@ export type RegistryErrorCode =
   | "INVALID_RULE"
   | "FILE_READ_ERROR"
   | "UNSAFE_PATH"
+  | "REGISTRY_LIMIT_EXCEEDED"
   | "FILE_TOO_LARGE";
 
 export interface RegistryError {

@@ -5,3 +5,11 @@ export {
   type SessionError,
 } from "./session.js";
 export { evaluatePolicy } from "./policy.js";
+
+export {
+  createToolExecutor,
+  type PreparedCall,
+  type RequestApproval,
+  type ToolHandler,
+  type ToolError,
+} from "./execution.js";

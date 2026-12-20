@@ -1,15 +1,17 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import type { HarnessSession } from "../session.js";
+import { worktreeChanges, type TaskWorktree } from "../worktree.js";
+import { sameSnapshot, type FileSnapshot } from "./modifications.js";
 import { parseChange, prepareChange, type ChangeLimits } from "./changes.js";
 import { globName, pathMatcher, validPathPart } from "./paths.js";
 
 export async function createFileTools(
   session: HarnessSession,
-  workspace: string,
+  workspace: string | TaskWorktree,
 ) {
   const { controls, resources } = session.harness.guardrails;
   const config = controls?.filesystem;
@@ -29,7 +31,8 @@ export async function createFileTools(
     throw new Error("Missing or invalid workspace controls.");
   }
 
-  const root = await realpath(workspace);
+  const changes = typeof workspace === "string" || session.readOnly ? undefined : worktreeChanges(workspace, session);
+  const root = typeof workspace === "string" ? await realpath(workspace) : workspace.path;
   const workspaceStat = await lstat(root, { bigint: true });
 
   if (!workspaceStat.isDirectory()) {
@@ -184,7 +187,7 @@ export async function createFileTools(
     throw new Error("Missing workspace change controls.");
   }
 
-  const deniedWrite = pathMatcher(config.deniedWritePaths);
+  const deniedWrite = pathMatcher(["**/.git/**", ...config.deniedWritePaths]);
   const protectedWrite = pathMatcher(config.protectedWritePaths);
   const limits: ChangeLimits = {
     maxFileSizeBytes,
@@ -208,8 +211,11 @@ export async function createFileTools(
         if (protectedWrite(candidate)) protectedPath = true;
       }
 
+      const revision = changes?.revision;
       const change = parseChange(tool, input, maxFileSizeBytes);
-      const summary = `Preview ${tool} for ${relativePath} (no disk changes)`;
+      const summary = changes
+        ? `${tool} ${relativePath} in task worktree`
+        : `Preview ${tool} for ${relativePath} (no disk changes)`;
       const files = session.usage.preparedFiles;
       const path = join(root, relativePath);
       const key = process.platform === "win32" ? path.toLowerCase() : path;
@@ -220,50 +226,45 @@ export async function createFileTools(
         }
       }
 
-      async function loadOriginal(signal: AbortSignal) {
+      async function loadOriginal(signal: AbortSignal): Promise<FileSnapshot> {
         const { path, stat } = await resolvePath(parts, signal, true);
-        const original = stat ? await readText(path, stat, signal, true) : null;
+        const parent = await lstat(dirname(path), { bigint: true });
+        const content = stat ? await readText(path, stat, signal, true) : null;
         signal.throwIfAborted();
-        return original;
+        return { content, stat, parent };
       }
 
-      function preview(original: string | null) {
-        const { changed, bytes, added, deleted } = prepareChange(change, original, limits);
-        return {
-          applied: false,
-          path: relativePath,
-          wouldCreate: original === null,
-          wouldChange: changed,
-          bytes,
-          added,
-          deleted,
-        };
-      }
-
-      let reviewed: { original: string | null; result: ReturnType<typeof preview> } | undefined;
+      let reviewed: FileSnapshot | undefined;
 
       return {
         actions: protectedPath ? ["filesystem.protected-write"] : [],
         summary,
         async prepareApproval(signal) {
-          const original = await loadOriginal(signal);
-          const result = preview(original);
-          checkFileLimit(result.wouldChange);
-          reviewed = { original, result };
+          reviewed = await loadOriginal(signal);
+          const result = prepareChange(change, reviewed.content, limits);
+          checkFileLimit(result.changed);
           return `${summary}: +${result.added} -${result.deleted} lines, ${result.bytes} bytes`;
         },
         async run(signal) {
           const original = await loadOriginal(signal);
-          if (reviewed && reviewed.original !== original) {
-            throw new ToolRequestError("FILE_CHANGED");
-          }
+          if (revision !== changes?.revision) throw new ToolRequestError("FILE_CHANGED");
+          if (reviewed && !sameSnapshot(reviewed, original)) throw new ToolRequestError("FILE_CHANGED");
 
-          const result = reviewed?.result ?? preview(original);
-          checkFileLimit(result.wouldChange);
+          const { content, changed, bytes, added, deleted } = prepareChange(change, original.content, limits);
+          checkFileLimit(changed);
           const stopped = session.task.stopReason();
           if (stopped) throw stopped;
-          if (result.wouldChange) files.add(key);
-          return result;
+          if (changed) {
+            changes?.apply(path, original, content, protectedPath);
+            files.add(key);
+          }
+          if (changes) {
+            return { applied: changed, path: relativePath, created: original.content === null, bytes, added, deleted };
+          }
+          return {
+            applied: false, path: relativePath, wouldCreate: original.content === null,
+            wouldChange: changed, bytes, added, deleted,
+          };
         },
       };
     };

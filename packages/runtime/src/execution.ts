@@ -40,7 +40,9 @@ export class ToolRequestError extends Error {
     | "CHANGE_LIMIT"
     | "DELETION_LIMIT"
     | "FILE_LIMIT"
+    | "ATOMIC_REPLACE_UNAVAILABLE"
     | "FILE_CHANGED"
+    | "RECOVERY_REQUIRED"
     | "EDIT_NOT_FOUND"
     | "EDIT_AMBIGUOUS"
   ) {

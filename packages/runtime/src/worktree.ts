@@ -5,8 +5,21 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 
+import type { RequestApproval } from "./execution.js";
+import { createWorktreeChanges } from "./tools/modifications.js";
 import type { HarnessSession } from "./session.js";
 import { globName, pathMatcher, validPathPart } from "./tools/paths.js";
+
+export type TaskWorktree = Awaited<ReturnType<typeof createTaskWorktree>>;
+
+const changesByWorktree = new WeakMap<object, ReturnType<typeof createWorktreeChanges>>();
+
+export function worktreeChanges(worktree: TaskWorktree, session: HarnessSession) {
+  const changes = changesByWorktree.get(worktree);
+  if (!changes || changes.session !== session) throw new Error("Expected this session's task worktree.");
+  changes.verifyRoot();
+  return changes;
+}
 
 const runGit = promisify(execFile);
 
@@ -240,6 +253,25 @@ async function populateWorktree(root: string, target: string, commit: string, se
   return excluded.size;
 }
 
+export async function recoverTaskWorktree(
+  workspace: string, session: HarnessSession, requestApproval: RequestApproval,
+) {
+  const root = await realpath(workspace);
+  if (session.readOnly || !/^arcbase-task-[a-zA-Z0-9]{6}$/.test(root.slice(root.lastIndexOf(sep) + 1)) ||
+      await realpath(await git(root, "rev-parse", "--show-toplevel")) !== root ||
+      await git(root, "rev-parse", "--abbrev-ref", "HEAD") !== "HEAD") {
+    throw new Error("Expected a detached task worktree and writable session.");
+  }
+  const created = await lstat(root, { bigint: true });
+  const commit = await git(root, "rev-parse", "HEAD");
+  const changes = createWorktreeChanges(root, created, session, commit, true, workspaceRestrictions(session));
+  try {
+    return await changes.rollback(requestApproval);
+  } finally {
+    changes.close();
+  }
+}
+
 export async function createTaskWorktree(workspace: string, session?: HarnessSession) {
   const root = await realpath(workspace);
   const top = await realpath(await git(root, "rev-parse", "--show-toplevel"));
@@ -289,11 +321,17 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
     throw error;
   }
 
-  return {
+  const changes = session && !session.readOnly ? createWorktreeChanges(path, created, session, commit) : undefined;
+  const worktree = Object.freeze({
     path,
     commit,
     sourceHasChanges,
     excludedPathCount,
+
+    async rollback(requestApproval: RequestApproval) {
+      if (!changes) throw new Error("Rollback requires a writable task session.");
+      return changes.rollback(requestApproval);
+    },
 
     async removeIfClean() {
       await verifyDirectory();
@@ -304,6 +342,10 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
       }
 
       await git(root, "worktree", "remove", path);
+      changes?.close(true);
+      changesByWorktree.delete(worktree);
     },
-  };
+  });
+  if (changes) changesByWorktree.set(worktree, changes);
+  return worktree;
 }

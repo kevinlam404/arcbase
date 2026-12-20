@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@arcbase/core";
 import { evaluatePolicy } from "./policy.js";
 import type { HarnessSession } from "./session.js";
+import type { StopReason } from "./task.js";
 
 export type ToolOutput =
   | string
@@ -14,18 +15,27 @@ export type ToolOutput =
 export interface PreparedCall {
   readonly actions: readonly string[];
   readonly summary: string;
-  readonly run: () => Promise<ToolOutput>;
+  readonly run: (signal: AbortSignal) => Promise<ToolOutput>;
 }
 
 export type ToolHandler = (input: unknown) => PreparedCall;
 
 export type RequestApproval = (request: {
+  readonly signal: AbortSignal;
   readonly toolId: string;
   readonly actions: readonly string[];
   readonly summary: string;
 }) => Promise<boolean>;
 
+export class ToolSizeLimitError extends Error {
+  constructor(readonly code: "INPUT_TOO_LARGE" | "OUTPUT_TOO_LARGE") {
+    super(code);
+  }
+}
+
 export type ToolError =
+  | StopReason
+  | ToolSizeLimitError["code"]
   | "TOOL_CALL_LIMIT"
   | "FAILURE_LIMIT"
   | "TOOL_UNAVAILABLE"
@@ -72,7 +82,10 @@ export function createToolExecutor(
     toolId: string,
     input: unknown,
   ): Promise<ToolResult> {
-    const { usage } = session;
+    const { usage, task } = session;
+    const stopped = task.stopReason();
+    if (stopped) return { success: false, error: stopped };
+
     const limits = session.harness.guardrails.resources;
 
     if (usage.toolCalls >= limits.maxToolCalls) {
@@ -115,17 +128,15 @@ export function createToolExecutor(
       }
 
       try {
-        const approved = await requestApproval({
-          toolId,
-          actions,
-          summary,
-        });
+        const approved = await task.wait(signal =>
+          requestApproval({ signal, toolId, actions, summary }),
+        );
 
         if (approved !== true) {
           return { success: false, error: "APPROVAL_REJECTED" };
         }
       } catch {
-        return { success: false, error: "APPROVAL_FAILED" };
+        return { success: false, error: task.stopReason() ?? "APPROVAL_FAILED" };
       }
 
       if (handlers.get(toolId) !== prepare) {
@@ -143,8 +154,14 @@ export function createToolExecutor(
 
     let data: ToolOutput;
     try {
-      data = await run();
-    } catch {
+      data = await task.wait(run);
+    } catch (error) {
+      const interrupted = task.stopReason();
+      if (interrupted) return { success: false, error: interrupted };
+      if (error instanceof ToolSizeLimitError) {
+        return { success: false, error: error.code };
+      }
+
       usage.consecutiveFailures++;
       return { success: false, error: "EXECUTION_FAILED" };
     }

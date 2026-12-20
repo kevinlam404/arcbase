@@ -5,6 +5,8 @@ export {
   type SessionError,
 } from "./session.js";
 export { evaluatePolicy } from "./policy.js";
+export type { StopReason } from "./task.js";
+export { createFileTools } from "./tools/filesystem.js";
 
 export {
   createToolExecutor,

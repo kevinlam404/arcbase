@@ -174,7 +174,7 @@
             "maxTurns": {"type": "integer", "minimum": 1},
             "maxToolCalls": {"type": "integer", "minimum": 1},
             "maxRepeatedFailures": {"type": "integer", "minimum": 1},
-            "taskTimeoutMs": {"type": "integer", "minimum": 1},
+            "taskTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 2147483647},
             "maxInputTokens": {"type": "integer", "minimum": 1},
             "maxOutputTokens": {"type": "integer", "minimum": 1},
             "maxContextTokens": {"type": "integer", "minimum": 1},

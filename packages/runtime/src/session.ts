@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { HarnessTool, LoadedHarness, Result } from "@arcbase/core";
 import semver from "semver";
+import { createTask } from "./task.js";
 
 const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
 
@@ -19,6 +20,7 @@ export interface HarnessSession {
   readonly mode: string;
   readonly readOnly: boolean;
   readonly tools: readonly HarnessTool[];
+  readonly task: ReturnType<typeof createTask>;
   readonly usage: {
     toolCalls: number;
     consecutiveFailures: number;
@@ -88,6 +90,7 @@ export function createSession(
       mode,
       readOnly: selected.readOnly,
       tools,
+      task: createTask(harness.guardrails.resources.taskTimeoutMs),
       usage: { toolCalls: 0, consecutiveFailures: 0 },
     },
   };

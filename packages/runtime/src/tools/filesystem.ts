@@ -1,10 +1,11 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { join } from "node:path";
 
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import type { HarnessSession } from "../session.js";
 import { parseChange, prepareChange, type ChangeLimits } from "./changes.js";
+import { globName, pathMatcher, validPathPart } from "./paths.js";
 
 export async function createFileTools(
   session: HarnessSession,
@@ -38,27 +39,10 @@ export async function createFileTools(
   const { maxFileSizeBytes } = config;
   const { maxToolOutputBytes } = resources;
 
-  function globName(name: string): string {
-    return "name:" + name.toLowerCase();
-  }
-
-  function pathMatcher(rules: readonly string[]) {
-    const patterns = rules.map(rule =>
-      rule.replace(/(?:\/\*\*)+$/, "").split("/")
-        .map(part => part === "**" ? part : globName(part))
-        .join("/"),
-    );
-    return (path: string) => patterns.some(pattern => posix.matchesGlob(path, pattern));
-  }
-
   const deniedRead = pathMatcher(config.deniedReadPaths);
 
   function allowed(parent: string, name: string): boolean {
-    if (!name || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(name)) return false;
-    if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name)) return false;
-    if (process.platform === "win32" && name.includes("~")) return false;
-
-    return !deniedRead(parent + globName(name));
+    return validPathPart(name) && !deniedRead(parent + globName(name));
   }
 
   function parsePath(input: unknown, allowRoot: boolean): string[] {

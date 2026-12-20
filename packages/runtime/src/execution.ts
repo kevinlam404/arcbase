@@ -15,10 +15,14 @@ export type ToolOutput =
 export interface PreparedCall {
   readonly actions: readonly string[];
   readonly summary: string;
+  readonly prepareApproval?: (signal: AbortSignal) => Promise<string>;
   readonly run: (signal: AbortSignal) => Promise<ToolOutput>;
 }
 
-export type ToolHandler = (input: unknown) => PreparedCall;
+export interface ToolHandler {
+  (input: unknown): PreparedCall;
+  readonly binding?: { readonly session: HarnessSession; readonly toolId: string };
+}
 
 export type RequestApproval = (request: {
   readonly signal: AbortSignal;
@@ -27,20 +31,29 @@ export type RequestApproval = (request: {
   readonly summary: string;
 }) => Promise<boolean>;
 
-export class ToolSizeLimitError extends Error {
-  constructor(readonly code: "INPUT_TOO_LARGE" | "OUTPUT_TOO_LARGE") {
+export class ToolRequestError extends Error {
+  constructor(readonly code:
+    | "INVALID_INPUT"
+    | "POLICY_DENIED"
+    | "INPUT_TOO_LARGE"
+    | "OUTPUT_TOO_LARGE"
+    | "CHANGE_LIMIT"
+    | "DELETION_LIMIT"
+    | "FILE_LIMIT"
+    | "FILE_CHANGED"
+    | "EDIT_NOT_FOUND"
+    | "EDIT_AMBIGUOUS"
+  ) {
     super(code);
   }
 }
 
 export type ToolError =
   | StopReason
-  | ToolSizeLimitError["code"]
+  | ToolRequestError["code"]
   | "TOOL_CALL_LIMIT"
   | "FAILURE_LIMIT"
   | "TOOL_UNAVAILABLE"
-  | "INVALID_INPUT"
-  | "POLICY_DENIED"
   | "APPROVAL_REQUIRED"
   | "APPROVAL_REJECTED"
   | "APPROVAL_FAILED"
@@ -78,6 +91,17 @@ export function createToolExecutor(
   handlers: ReadonlyMap<string, ToolHandler>,
   requestApproval?: RequestApproval,
 ) {
+  function executionFailure(error: unknown): ToolResult {
+    const interrupted = session.task.stopReason();
+    if (interrupted) return { success: false, error: interrupted };
+    if (error instanceof ToolRequestError) {
+      return { success: false, error: error.code };
+    }
+
+    session.usage.consecutiveFailures++;
+    return { success: false, error: "EXECUTION_FAILED" };
+  }
+
   return async function executeTool(
     toolId: string,
     input: unknown,
@@ -104,16 +128,19 @@ export function createToolExecutor(
     if (!tool?.enabled || tool.type !== "native" || !prepare) {
       return { success: false, error: "TOOL_UNAVAILABLE" };
     }
+    const { binding } = prepare;
+    if (binding && (binding.session !== session || binding.toolId !== toolId)) {
+      return { success: false, error: "TOOL_UNAVAILABLE" };
+    }
 
     let call: PreparedCall;
 
     try {
       call = prepare(structuredClone(input));
-    } catch {
-      return { success: false, error: "INVALID_INPUT" };
+    } catch (error) {
+      return { success: false, error: error instanceof ToolRequestError ? error.code : "INVALID_INPUT" };
     }
 
-    const { summary } = call;
     const run = call.run.bind(call);
     const actions = Object.freeze([...call.actions]);
     const decision = evaluatePolicy(session, toolId, actions);
@@ -123,6 +150,24 @@ export function createToolExecutor(
     }
 
     if (decision === "require-approval") {
+      function recheck(): ToolError | undefined {
+        if (handlers.get(toolId) !== prepare) return "TOOL_UNAVAILABLE";
+        if (evaluatePolicy(session, toolId, actions) === "deny") return "POLICY_DENIED";
+        if (usage.consecutiveFailures >= limits.maxRepeatedFailures) return "FAILURE_LIMIT";
+      }
+
+      let summary = call.summary;
+      if (call.prepareApproval) {
+        try {
+          summary = await task.wait(call.prepareApproval.bind(call));
+        } catch (error) {
+          return executionFailure(error);
+        }
+
+        const blocked = recheck();
+        if (blocked) return { success: false, error: blocked };
+      }
+
       if (!requestApproval) {
         return { success: false, error: "APPROVAL_REQUIRED" };
       }
@@ -139,31 +184,15 @@ export function createToolExecutor(
         return { success: false, error: task.stopReason() ?? "APPROVAL_FAILED" };
       }
 
-      if (handlers.get(toolId) !== prepare) {
-        return { success: false, error: "TOOL_UNAVAILABLE" };
-      }
-
-      if (evaluatePolicy(session, toolId, actions) === "deny") {
-        return { success: false, error: "POLICY_DENIED" };
-      }
-
-      if (usage.consecutiveFailures >= limits.maxRepeatedFailures) {
-        return { success: false, error: "FAILURE_LIMIT" };
-      }
+      const blocked = recheck();
+      if (blocked) return { success: false, error: blocked };
     }
 
     let data: ToolOutput;
     try {
       data = await task.wait(run);
     } catch (error) {
-      const interrupted = task.stopReason();
-      if (interrupted) return { success: false, error: interrupted };
-      if (error instanceof ToolSizeLimitError) {
-        return { success: false, error: error.code };
-      }
-
-      usage.consecutiveFailures++;
-      return { success: false, error: "EXECUTION_FAILED" };
+      return executionFailure(error);
     }
 
     if (usage.consecutiveFailures < limits.maxRepeatedFailures) {

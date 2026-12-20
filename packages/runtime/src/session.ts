@@ -24,6 +24,7 @@ export interface HarnessSession {
   readonly usage: {
     toolCalls: number;
     consecutiveFailures: number;
+    readonly preparedFiles: Set<string>;
   };
 }
 
@@ -91,7 +92,7 @@ export function createSession(
       readOnly: selected.readOnly,
       tools,
       task: createTask(harness.guardrails.resources.taskTimeoutMs),
-      usage: { toolCalls: 0, consecutiveFailures: 0 },
+      usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
     },
   };
 }

@@ -12,4 +12,6 @@ export {
   type RequestApproval,
   type ToolHandler,
   type ToolError,
+  type ToolOutput,
+  type ToolResult,
 } from "./execution.js";

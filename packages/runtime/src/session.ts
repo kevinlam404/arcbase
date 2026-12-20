@@ -19,6 +19,10 @@ export interface HarnessSession {
   readonly mode: string;
   readonly readOnly: boolean;
   readonly tools: readonly HarnessTool[];
+  readonly usage: {
+    toolCalls: number;
+    consecutiveFailures: number;
+  };
 }
 
 export function createSession(
@@ -79,6 +83,12 @@ export function createSession(
 
   return {
     success: true,
-    data: { harness, mode, readOnly: selected.readOnly, tools },
+    data: {
+      harness,
+      mode,
+      readOnly: selected.readOnly,
+      tools,
+      usage: { toolCalls: 0, consecutiveFailures: 0 },
+    },
   };
 }

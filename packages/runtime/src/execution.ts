@@ -1,11 +1,20 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@arcbase/core";
 import { evaluatePolicy } from "./policy.js";
 import type { HarnessSession } from "./session.js";
 
+export type ToolOutput =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly ToolOutput[]
+  | { readonly [key: string]: ToolOutput };
+
 export interface PreparedCall {
   readonly actions: readonly string[];
   readonly summary: string;
-  readonly run: () => Promise<unknown>;
+  readonly run: () => Promise<ToolOutput>;
 }
 
 export type ToolHandler = (input: unknown) => PreparedCall;
@@ -17,6 +26,8 @@ export type RequestApproval = (request: {
 }) => Promise<boolean>;
 
 export type ToolError =
+  | "TOOL_CALL_LIMIT"
+  | "FAILURE_LIMIT"
   | "TOOL_UNAVAILABLE"
   | "INVALID_INPUT"
   | "POLICY_DENIED"
@@ -24,6 +35,33 @@ export type ToolError =
   | "APPROVAL_REJECTED"
   | "APPROVAL_FAILED"
   | "EXECUTION_FAILED";
+
+export type ToolResult =
+  | (Result<ToolOutput, { error: ToolError }> & { readonly outputError?: never })
+  | {
+      readonly success: true;
+      readonly data: null;
+      readonly outputError: "OUTPUT_TOO_LARGE" | "INVALID_OUTPUT";
+    };
+
+function deliverOutput(data: ToolOutput, maxBytes: number): ToolResult {
+  const invalid: ToolResult = { success: true, data: null, outputError: "INVALID_OUTPUT" };
+  try {
+    const output = typeof data === "string" ? data : JSON.stringify(data);
+    if (output === undefined) return invalid;
+
+    if (Buffer.byteLength(output, "utf8") > maxBytes) {
+      return { success: true, data: null, outputError: "OUTPUT_TOO_LARGE" };
+    }
+
+    if (typeof data === "string") return { success: true, data };
+
+    const snapshot: ToolOutput = JSON.parse(output);
+    return isDeepStrictEqual(snapshot, data) ? { success: true, data: snapshot } : invalid;
+  } catch {
+    return invalid;
+  }
+}
 
 export function createToolExecutor(
   session: HarnessSession,
@@ -33,7 +71,20 @@ export function createToolExecutor(
   return async function executeTool(
     toolId: string,
     input: unknown,
-  ): Promise<Result<unknown, { error: ToolError }>> {
+  ): Promise<ToolResult> {
+    const { usage } = session;
+    const limits = session.harness.guardrails.resources;
+
+    if (usage.toolCalls >= limits.maxToolCalls) {
+      return { success: false, error: "TOOL_CALL_LIMIT" };
+    }
+
+    if (usage.consecutiveFailures >= limits.maxRepeatedFailures) {
+      return { success: false, error: "FAILURE_LIMIT" };
+    }
+
+    usage.toolCalls++;
+
     const tool = session.tools.find(tool => tool.id === toolId);
     const prepare = handlers.get(toolId);
 
@@ -84,12 +135,24 @@ export function createToolExecutor(
       if (evaluatePolicy(session, toolId, actions) === "deny") {
         return { success: false, error: "POLICY_DENIED" };
       }
+
+      if (usage.consecutiveFailures >= limits.maxRepeatedFailures) {
+        return { success: false, error: "FAILURE_LIMIT" };
+      }
     }
 
+    let data: ToolOutput;
     try {
-      return { success: true, data: await run() };
+      data = await run();
     } catch {
+      usage.consecutiveFailures++;
       return { success: false, error: "EXECUTION_FAILED" };
     }
+
+    if (usage.consecutiveFailures < limits.maxRepeatedFailures) {
+      usage.consecutiveFailures = 0;
+    }
+
+    return deliverOutput(data, limits.maxToolOutputBytes);
   };
 }

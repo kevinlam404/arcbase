@@ -265,7 +265,7 @@ export async function loadHarness(
     documents[name] = parsed.data;
   }
 
-  const components = validateHarnessComponents(documents);
+  const components = validateHarnessComponents(documents, id);
   if (!components.success) {
     const first = components.errors[0]?.path.split("/")[1];
     const file = files.find(([name]) => name === first);

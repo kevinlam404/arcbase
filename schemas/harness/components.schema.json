@@ -12,6 +12,20 @@
   },
   "required": ["domain", "tools", "guardrails", "context", "memory", "verification"],
   "additionalProperties": false,
+  "if": {
+    "properties": {
+      "domain": {"type": "object", "properties": {"id": {"const": "coding"}}}
+    }
+  },
+  "then": {
+    "properties": {
+      "guardrails": {
+        "type": "object",
+        "properties": {"controls": {"$ref": "./coding-controls.schema.json"}},
+        "required": ["controls"]
+      }
+    }
+  },
   "$defs": {
     "domain": {
       "type": "object",

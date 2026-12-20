@@ -20,6 +20,7 @@ const paths = [
   "manifest/package-compatibility.schema.json",
   manifest,
   harnessManifest,
+  "harness/coding-controls.schema.json",
   harnessComponents,
   "rules/rule-category.schema.json",
   "rules/rule-severity.schema.json",

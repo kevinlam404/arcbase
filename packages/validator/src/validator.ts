@@ -93,8 +93,12 @@ function validationFunctions() {
     validateHarnessManifest: (data: unknown) =>
       validate<HarnessManifest>(harnessManifestId, data, validateHarnessManifestSemantics),
 
-    validateHarnessComponents(data: unknown): ValidationResult<HarnessComponents> {
-      const result = validate<HarnessDocuments>(harnessComponentsId, data, validateHarnessReferences);
+    validateHarnessComponents(data: unknown, harnessId?: string): ValidationResult<HarnessComponents> {
+      const result = validate<HarnessDocuments>(
+        harnessComponentsId,
+        data,
+        documents => validateHarnessReferences(documents, harnessId),
+      );
       if (!result.success) return result;
 
       const { tools, ...components } = result.data;

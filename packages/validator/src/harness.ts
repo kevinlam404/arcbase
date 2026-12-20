@@ -53,7 +53,14 @@ export function validateHarnessManifestSemantics(manifest: HarnessManifest): Val
   return errors;
 }
 
-export function validateHarnessReferences(documents: HarnessDocuments): ValidationError[] {
+const readOnlyCodingTools = new Set([
+  "read", "list", "grep", "glob", "context_search", "memory_read",
+]);
+
+export function validateHarnessReferences(
+  documents: HarnessDocuments,
+  harnessId?: string,
+): ValidationError[] {
   const { domain, tools: { tools }, guardrails, context, memory, verification } = documents;
   const errors: ValidationError[] = [];
 
@@ -71,14 +78,24 @@ export function validateHarnessReferences(documents: HarnessDocuments): Validati
   }
 
   const toolIds = collectIds("/tools/tools", tools);
-  const enabled = new Set(tools.filter(tool => tool.enabled).map(tool => tool.id));
+  const enabled = new Map(tools.filter(tool => tool.enabled).map(tool => [tool.id, tool]));
+  if (harnessId === "harness/coding" && domain.id !== "coding") {
+    invalid("/domain/id", "The coding harness requires the coding domain.");
+  }
   const groups = new Set(tools.map(tool => tool.group));
   if (!Object.hasOwn(domain.modes, domain.defaultMode)) {
     invalid("/domain/defaultMode", "Default mode is not defined.");
   }
   for (const [mode, config] of Object.entries(domain.modes)) {
     for (const [index, id] of config.tools.entries()) {
-      if (!enabled.has(id)) invalid(`/domain/modes/${mode}/tools/${index}`, `Unknown or disabled tool: ${id}.`);
+      const path = `/domain/modes/${mode}/tools/${index}`;
+      const tool = enabled.get(id);
+      if (!tool) {
+        invalid(path, `Unknown or disabled tool: ${id}.`);
+      } else if (domain.id === "coding" && config.readOnly &&
+                 (tool.type !== "native" || !readOnlyCodingTools.has(id))) {
+        invalid(path, `Tool is not read-only: ${id}.`);
+      }
     }
   }
   for (const [index, id] of domain.packages.entries()) {

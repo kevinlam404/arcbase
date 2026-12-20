@@ -1,0 +1,84 @@
+import { createRequire } from "node:module";
+import type { HarnessTool, LoadedHarness, Result } from "@arcbase/core";
+import semver from "semver";
+
+const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
+
+export interface RuntimeSupport {
+  readonly capabilities: ReadonlySet<string>;
+  readonly isReadOnlyTool: (tool: HarnessTool) => boolean;
+}
+
+export interface SessionError {
+  readonly code: "UNKNOWN_MODE" | "INCOMPATIBLE_RUNTIME" | "MISSING_CAPABILITY" | "UNSAFE_TOOL";
+  readonly message: string;
+}
+
+export interface HarnessSession {
+  readonly harness: LoadedHarness;
+  readonly mode: string;
+  readonly readOnly: boolean;
+  readonly tools: readonly HarnessTool[];
+}
+
+export function createSession(
+  harness: LoadedHarness,
+  mode = harness.domain.defaultMode,
+  support?: RuntimeSupport,
+): Result<HarnessSession, { error: SessionError }> {
+  const { modes } = harness.domain;
+  const selected = Object.hasOwn(modes, mode) ? modes[mode] : undefined;
+
+  if (!selected) {
+    return {
+      success: false,
+      error: {
+        code: "UNKNOWN_MODE",
+        message: `Unknown mode "${mode}" for ${harness.manifest.id}.`,
+      },
+    };
+  }
+
+  const { requires } = harness.manifest;
+  if (!semver.satisfies(version, requires.runtime)) {
+    return {
+      success: false,
+      error: {
+        code: "INCOMPATIBLE_RUNTIME",
+        message: `Runtime ${version} does not satisfy ${requires.runtime}.`,
+      },
+    };
+  }
+
+  const missing = requires.capabilities.filter(id => !support?.capabilities.has(id));
+  if (missing.length) {
+    return {
+      success: false,
+      error: {
+        code: "MISSING_CAPABILITY",
+        message: `Missing runtime capabilities: ${missing.join(", ")}.`,
+      },
+    };
+  }
+
+  const allowed = new Set(selected.tools);
+  const tools = harness.tools.filter(tool => tool.enabled && allowed.has(tool.id));
+
+  if (selected.readOnly) {
+    const unsafe = tools.find(tool => support?.isReadOnlyTool(tool) !== true);
+    if (unsafe) {
+      return {
+        success: false,
+        error: {
+          code: "UNSAFE_TOOL",
+          message: `Tool "${unsafe.id}" is not approved for read-only mode "${mode}".`,
+        },
+      };
+    }
+  }
+
+  return {
+    success: true,
+    data: { harness, mode, readOnly: selected.readOnly, tools },
+  };
+}

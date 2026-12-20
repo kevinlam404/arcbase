@@ -26,6 +26,19 @@ importers:
         specifier: workspace:*
         version: link:../validator
 
+  packages/runtime:
+    dependencies:
+      '@arcbase/core':
+        specifier: workspace:*
+        version: link:../core
+      semver:
+        specifier: ^7.8.6
+        version: 7.8.6
+    devDependencies:
+      '@types/semver':
+        specifier: ^7.8.0
+        version: 7.8.0
+
   packages/validator:
     dependencies:
       '@arcbase/core':

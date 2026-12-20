@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://arcbase.dev/schemas/harness/coding-controls.schema.json",
+  "type": "object",
+  "properties": {
+    "planning": {
+      "type": "object",
+      "properties": {
+        "fileCountThreshold": {"type": "integer", "minimum": 0},
+        "publicInterfaceChanges": {"type": "boolean"}
+      },
+      "required": ["fileCountThreshold", "publicInterfaceChanges"],
+      "additionalProperties": false
+    },
+    "filesystem": {
+      "type": "object",
+      "properties": {
+        "scope": {"const": "workspace"},
+        "deniedReadPaths": {"$ref": "#/$defs/paths"},
+        "deniedWritePaths": {"$ref": "#/$defs/paths"},
+        "protectedWritePaths": {"$ref": "#/$defs/paths"},
+        "maxFileSizeBytes": {"$ref": "#/$defs/limit"},
+        "maxChangedLinesPerEdit": {"$ref": "#/$defs/limit"},
+        "maxDeletedLinesPerEdit": {"$ref": "#/$defs/limit"},
+        "maxChangedFilesPerTask": {"$ref": "#/$defs/limit"}
+      },
+      "required": [
+        "scope", "deniedReadPaths", "deniedWritePaths", "protectedWritePaths",
+        "maxFileSizeBytes", "maxChangedLinesPerEdit", "maxDeletedLinesPerEdit", "maxChangedFilesPerTask"
+      ],
+      "additionalProperties": false
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "isolation": {"const": "required"},
+        "elevatedPrivileges": {"const": false},
+        "network": {"const": "deny"},
+        "commandTimeoutMs": {"$ref": "#/$defs/limit"},
+        "maxConcurrentProcesses": {"$ref": "#/$defs/limit"},
+        "allowedCommands": {"type": "array"}
+      },
+      "required": [
+        "isolation", "elevatedPrivileges", "network", "commandTimeoutMs",
+        "maxConcurrentProcesses", "allowedCommands"
+      ],
+      "additionalProperties": false
+    },
+    "recovery": {
+      "type": "object",
+      "properties": {
+        "checkpointBeforeEdit": {"const": true},
+        "strategy": {"const": "git-worktree"},
+        "preserveExistingChanges": {"const": true},
+        "rollback": {"const": "owner-approved"}
+      },
+      "required": ["checkpointBeforeEdit", "strategy", "preserveExistingChanges", "rollback"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["planning", "filesystem", "execution", "recovery"],
+  "additionalProperties": false,
+  "$defs": {
+    "limit": {"type": "integer", "minimum": 1},
+    "paths": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "\\S"},
+      "uniqueItems": true
+    }
+  }
+}

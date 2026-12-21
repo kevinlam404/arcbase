@@ -87,6 +87,7 @@ export function createWorktreeChanges(
 ) {
   let journal = recover ? openJournal(root, created, commit, true) : undefined;
   let revision = 0;
+  let appliedChanges = 0;
   let restoring = false;
   let closed = recover;
 
@@ -210,6 +211,7 @@ export function createWorktreeChanges(
       throw new ToolRequestError("FILE_CHANGED");
     }
     publish(entry, content, false, !prior);
+    appliedChanges++;
   }
 
   function close(discard = false) {
@@ -266,5 +268,12 @@ export function createWorktreeChanges(
     }
   }
 
-  return { session, apply, rollback, verifyRoot, close, get revision() { return revision; } };
+  return {
+    session, apply, rollback, verifyRoot, close,
+    get revision() { return revision; },
+    get commandRevision() {
+      if (closed || restoring) throw new ToolRequestError("FILE_CHANGED");
+      return revision + appliedChanges;
+    },
+  };
 }

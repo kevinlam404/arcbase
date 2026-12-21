@@ -16,7 +16,7 @@ export interface PreparedCall {
   readonly actions: readonly string[];
   readonly summary: string;
   readonly prepareApproval?: (signal: AbortSignal) => Promise<string>;
-  readonly run: (signal: AbortSignal) => Promise<ToolOutput>;
+  readonly run: (signal: AbortSignal, recheckAccess?: () => void) => Promise<ToolOutput>;
 }
 
 export interface ToolHandler {
@@ -34,6 +34,13 @@ export type RequestApproval = (request: {
 export class ToolRequestError extends Error {
   constructor(readonly code:
     | "INVALID_INPUT"
+    | "SANDBOX_UNAVAILABLE"
+    | "SANDBOX_CLEANUP_FAILED"
+    | "COMMAND_TIMEOUT"
+    | "PROCESS_LIMIT"
+    | "TOOL_UNAVAILABLE"
+    | "FAILURE_LIMIT"
+    | "APPROVAL_REQUIRED"
     | "POLICY_DENIED"
     | "INPUT_TOO_LARGE"
     | "OUTPUT_TOO_LARGE"
@@ -54,9 +61,6 @@ export type ToolError =
   | StopReason
   | ToolRequestError["code"]
   | "TOOL_CALL_LIMIT"
-  | "FAILURE_LIMIT"
-  | "TOOL_UNAVAILABLE"
-  | "APPROVAL_REQUIRED"
   | "APPROVAL_REJECTED"
   | "APPROVAL_FAILED"
   | "EXECUTION_FAILED";
@@ -151,13 +155,15 @@ export function createToolExecutor(
       return { success: false, error: "POLICY_DENIED" };
     }
 
-    if (decision === "require-approval") {
-      function recheck(): ToolError | undefined {
-        if (handlers.get(toolId) !== prepare) return "TOOL_UNAVAILABLE";
-        if (evaluatePolicy(session, toolId, actions) === "deny") return "POLICY_DENIED";
-        if (usage.consecutiveFailures >= limits.maxRepeatedFailures) return "FAILURE_LIMIT";
-      }
+    function recheck(): ToolRequestError["code"] | undefined {
+      if (handlers.get(toolId) !== prepare) return "TOOL_UNAVAILABLE";
+      const current = evaluatePolicy(session, toolId, actions);
+      if (current === "deny") return "POLICY_DENIED";
+      if (current === "require-approval" && decision !== "require-approval") return "APPROVAL_REQUIRED";
+      if (usage.consecutiveFailures >= limits.maxRepeatedFailures) return "FAILURE_LIMIT";
+    }
 
+    if (decision === "require-approval") {
       let summary = call.summary;
       if (call.prepareApproval) {
         try {
@@ -192,7 +198,10 @@ export function createToolExecutor(
 
     let data: ToolOutput;
     try {
-      data = await task.wait(run);
+      data = await task.wait(signal => run(signal, () => {
+        const blocked = recheck();
+        if (blocked) throw new ToolRequestError(blocked);
+      }));
     } catch (error) {
       return executionFailure(error);
     }

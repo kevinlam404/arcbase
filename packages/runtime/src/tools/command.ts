@@ -1,0 +1,159 @@
+import { isDeepStrictEqual } from "node:util";
+import { ToolRequestError, type ToolHandler } from "../execution.js";
+import type { HarnessSession } from "../session.js";
+import { worktreeChanges, type TaskWorktree } from "../worktree.js";
+import type { CommandSandbox, SandboxRequest, SandboxResult } from "./sandbox.js";
+import { captureSnapshot } from "./snapshot.js";
+import { trackProcess } from "./process.js";
+
+function positiveLimit(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function resultOverhead(exitCode: number, truncated: boolean) {
+  return Buffer.byteLength(JSON.stringify({ exitCode, stdout: "", stderr: "", truncated }));
+}
+
+function sandboxRequest(session: HarnessSession, command: string): SandboxRequest {
+  const { controls, resources } = session.harness.guardrails;
+  const execution = controls?.execution;
+  const filesystem = controls?.filesystem;
+  if (session.readOnly || !execution || typeof execution !== "object" ||
+      !("isolation" in execution) || execution.isolation !== "required" ||
+      !("network" in execution) || execution.network !== "deny" ||
+      !("elevatedPrivileges" in execution) || execution.elevatedPrivileges !== false ||
+      !("commandTimeoutMs" in execution) || !positiveLimit(execution.commandTimeoutMs) ||
+      !("maxConcurrentProcesses" in execution) || !positiveLimit(execution.maxConcurrentProcesses) ||
+      !("allowedCommands" in execution) || !Array.isArray(execution.allowedCommands) ||
+      !filesystem || typeof filesystem !== "object" || !("scope" in filesystem) || filesystem.scope !== "workspace" ||
+      !("deniedReadPaths" in filesystem) || !Array.isArray(filesystem.deniedReadPaths) ||
+      !filesystem.deniedReadPaths.every(path => typeof path === "string") ||
+      !positiveLimit(resources.maxToolOutputBytes)) {
+    throw new ToolRequestError("POLICY_DENIED");
+  }
+
+  if (resources.maxToolOutputBytes < resultOverhead(Number.MIN_SAFE_INTEGER, false)) {
+    throw new ToolRequestError("OUTPUT_TOO_LARGE");
+  }
+
+  const matches = execution.allowedCommands.filter(entry => entry?.id === command);
+  const selected = matches[0];
+  if (matches.length !== 1 || typeof selected.executable !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(selected.executable) ||
+      !Array.isArray(selected.args) || selected.args.length > 64 ||
+      !selected.args.every((arg: unknown) => typeof arg === "string" && /^[a-zA-Z0-9_:@=.+-]{1,1024}$/.test(arg))) {
+    throw new ToolRequestError("POLICY_DENIED");
+  }
+
+  return Object.freeze({
+    command,
+    executable: selected.executable,
+    args: Object.freeze([...selected.args]),
+    workspaceAccess: "disposable-copy",
+    deniedReadPaths: Object.freeze([...filesystem.deniedReadPaths]),
+    isolation: execution.isolation,
+    network: execution.network,
+    elevatedPrivileges: execution.elevatedPrivileges,
+    inheritEnvironment: false,
+    shell: false,
+    commandTimeoutMs: execution.commandTimeoutMs,
+    maxConcurrentProcesses: execution.maxConcurrentProcesses,
+    maxOutputBytes: resources.maxToolOutputBytes,
+  });
+}
+
+function requireSandbox(sandbox: CommandSandbox | undefined, request: SandboxRequest): asserts sandbox is CommandSandbox {
+  try {
+    if (sandbox?.supports(request) === true && typeof sandbox.execute === "function") return;
+  } catch {
+    throw new ToolRequestError("SANDBOX_UNAVAILABLE");
+  }
+  throw new ToolRequestError("SANDBOX_UNAVAILABLE");
+}
+
+function outputPrefix(text: string, budget: number) {
+  if (text.length <= budget) {
+    const bytes = Buffer.byteLength(JSON.stringify(text)) - 2;
+    if (bytes <= budget) return { text, bytes };
+  }
+  let length = 0;
+  let bytes = 0;
+  for (const character of text) {
+    const cost = Buffer.byteLength(JSON.stringify(character)) - 2;
+    if (bytes + cost > budget) break;
+    bytes += cost;
+    length += character.length;
+  }
+  return { text: text.slice(0, length), bytes };
+}
+
+function boundedResult({ exitCode, stdout, stderr, truncated }: SandboxResult, maxBytes: number) {
+  if (!Number.isSafeInteger(exitCode) || typeof stdout !== "string" ||
+      typeof stderr !== "string" || typeof truncated !== "boolean") {
+    throw new Error("Invalid sandbox result.");
+  }
+  const budget = maxBytes - resultOverhead(exitCode, truncated);
+  let out = outputPrefix(stdout, budget);
+  let err = outputPrefix(stderr, budget - out.bytes);
+  if (out.text.length === stdout.length && err.text.length === stderr.length) {
+    return { exitCode, stdout, stderr, truncated };
+  }
+  if (err.text.length < stderr.length) {
+    err = outputPrefix(stderr, Math.ceil(budget / 2));
+    out = outputPrefix(stdout, budget - err.bytes);
+    err = outputPrefix(stderr, budget - out.bytes);
+  }
+  return { exitCode, stdout: out.text, stderr: err.text, truncated: true };
+}
+
+export function createCommandTool(
+  session: HarnessSession,
+  worktree: TaskWorktree,
+  sandbox?: CommandSandbox,
+): ToolHandler {
+  const changes = worktreeChanges(worktree, session);
+  const prepare: ToolHandler = input => {
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 1 ||
+        !Object.hasOwn(input, "command") || !("command" in input) || typeof input.command !== "string" ||
+        input.command.length > 128 || !/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*$/.test(input.command)) {
+      throw new ToolRequestError("INVALID_INPUT");
+    }
+
+    const { command } = input;
+    const request = sandboxRequest(session, command);
+    const revision = changes.commandRevision;
+    requireSandbox(sandbox, request);
+    const summary = "Run " + command + " in sandbox " + JSON.stringify([request.executable, ...request.args]);
+    let approvedDigest: string | undefined;
+
+    function recheck() {
+      if (!isDeepStrictEqual(request, sandboxRequest(session, command))) throw new ToolRequestError("POLICY_DENIED");
+      if (worktreeChanges(worktree, session).commandRevision !== revision) throw new ToolRequestError("FILE_CHANGED");
+    }
+
+    return {
+      actions: [command],
+      summary,
+      async prepareApproval(signal) {
+        const { digest } = await captureSnapshot(session, worktree, signal, false);
+        recheck();
+        approvedDigest = digest;
+        return summary + " on snapshot " + digest;
+      },
+      async run(signal, recheckAccess) {
+        recheck();
+        return trackProcess(session, request, signal, async report => {
+          const snapshot = await captureSnapshot(session, worktree, signal, true);
+          if (approvedDigest && snapshot.digest !== approvedDigest) throw new ToolRequestError("FILE_CHANGED");
+          requireSandbox(sandbox, request);
+          recheck();
+          recheckAccess?.();
+          signal.throwIfAborted();
+          const result = await sandbox.execute(Object.freeze({ ...request, snapshot }), signal, report);
+          return boundedResult(result, request.maxOutputBytes);
+        });
+      },
+    };
+  };
+  return Object.freeze(Object.assign(prepare, { binding: Object.freeze({ session, toolId: "bash" }) }));
+}

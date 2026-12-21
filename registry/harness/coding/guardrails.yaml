@@ -17,6 +17,21 @@ policies:
     target: { type: tool, id: bash }
     effect: require-approval
     approver: owner
+  - id: allow-status
+    target: { type: action, id: git.status }
+    effect: allow
+  - id: allow-diff
+    target: { type: action, id: git.diff }
+    effect: allow
+  - id: allow-typecheck
+    target: { type: action, id: project.typecheck }
+    effect: allow
+  - id: allow-build
+    target: { type: action, id: project.build }
+    effect: allow
+  - id: allow-tests
+    target: { type: action, id: project.test }
+    effect: allow
   - id: approve-push
     target: { type: action, id: git.push }
     effect: require-approval

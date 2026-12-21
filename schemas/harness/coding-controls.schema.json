@@ -50,7 +50,21 @@
         "network": {"const": "deny"},
         "commandTimeoutMs": {"$ref": "#/$defs/limit"},
         "maxConcurrentProcesses": {"$ref": "#/$defs/limit"},
-        "allowedCommands": {"type": "array"}
+        "allowedCommands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*$", "maxLength": 128},
+              "executable": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$", "maxLength": 128},
+              "args": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {"type": "string", "maxLength": 1024, "pattern": "^[a-zA-Z0-9_:@=.+-]+$"}
+              }
+            }
+          }
+        }
       },
       "required": [
         "isolation", "elevatedPrivileges", "network", "commandTimeoutMs",

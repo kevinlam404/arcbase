@@ -1,13 +1,14 @@
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDeepStrictEqual, promisify } from "node:util";
+import { aborted, isDeepStrictEqual, promisify } from "node:util";
 import { ToolRequestError } from "../execution.js";
 import { claimProcessSlot, trackProcess } from "./process.js";
+import { acknowledgeCleanup, ownershipRecords, reclaimContainer, reserveContainer, type ContainerLease } from "./ownership.js";
 import type { CommandSandbox, SandboxProgress, SandboxRequest, SandboxSnapshot } from "./sandbox.js";
 
 const docker = promisify(execFile);
@@ -54,11 +55,22 @@ function verifyContainer(json: string, image: string, args: string[]) {
   }
 }
 
+export interface ContainerRecovery {
+  removed: string[];
+  missing: string[];
+  active: string[];
+  unresolved: string[];
+}
+
+export interface DockerSandbox extends CommandSandbox {
+  recover(): Promise<ContainerRecovery>;
+}
+
 export function createDockerSandbox({
-  dockerPath, image,
+  dockerPath, image, stateDirectory = join(homedir(), ".arcbase", "containers"),
   endpoint = process.platform === "win32" ? "npipe:////./pipe/dockerDesktopLinuxEngine" : "unix:///var/run/docker.sock",
-}: { dockerPath: string; image: string; endpoint?: string }): CommandSandbox {
-  if (!isAbsolute(dockerPath) || !/^sha256:[a-f0-9]{64}$/.test(image) ||
+}: { dockerPath: string; image: string; endpoint?: string; stateDirectory?: string }): DockerSandbox {
+  if (!isAbsolute(stateDirectory) || !isAbsolute(dockerPath) || !/^sha256:[a-f0-9]{64}$/.test(image) ||
       !/^(?:unix:\/\/\/[^?\x00]+|npipe:\/\/\/\/\.\/pipe\/[\w.-]+)$/.test(endpoint)) {
     throw new Error("Expected an absolute Docker CLI path, local image ID and local Docker endpoint.");
   }
@@ -68,6 +80,7 @@ export function createDockerSandbox({
     env: { SystemRoot: process.env.SystemRoot, DOCKER_CONFIG: join(tmpdir(), "arcbase-" + randomUUID()) },
   };
   const host = ["--host", endpoint];
+  const directory = join(stateDirectory, createHash("sha256").update(endpoint).digest("hex"));
 
   async function control(args: string[], signal?: AbortSignal, timeout = 10000) {
     const { stdout } = await docker(dockerPath, [...host, ...args], {
@@ -119,27 +132,103 @@ export function createDockerSandbox({
     return killed ? "forced" : "already-stopped";
   }
 
-  const backend: CommandSandbox = {
+  async function inspectOwned(lease: ContainerLease, id: string, signal?: AbortSignal) {
+    const json = await control(["container", "inspect", "--format", "{{json .}}", id], signal);
+    const container = JSON.parse(json);
+    if (container.Id !== id || container.Name !== "/" + lease.name || container.Image !== lease.image ||
+        Object.entries(lease.labels).some(([key, value]) => container.Config?.Labels?.[key] !== value)) {
+      throw new ToolRequestError("SANDBOX_CLEANUP_FAILED");
+    }
+    return json;
+  }
+
+  async function recoverOne(lease: ContainerLease) {
+    const id = lease.containerId ?? await recoverContainerId(lease.name);
+    if (lease.containerId) {
+      const found = await control([
+        "container", "ls", "--all", "--no-trunc", "--filter", "id=" + id, "--format", "{{.ID}}",
+      ]);
+      if (!found) return "missing";
+      if (found !== id) throw new ToolRequestError("SANDBOX_CLEANUP_FAILED");
+    }
+    await inspectOwned(lease, id);
+    if (!lease.containerId) lease.bind(id);
+    await terminate(id, lease.graceMs, () => {});
+    await control(["rm", "--volumes", id]);
+    return "removed";
+  }
+
+  async function recoverAbandoned() {
+    const result: ContainerRecovery = { removed: [], missing: [], active: [], unresolved: [] };
+    for (const processId of ownershipRecords(directory)) {
+      try {
+        const lease = reclaimContainer(directory, processId);
+        if (!lease) {
+          if (lease === undefined) result.active.push(processId);
+          continue;
+        }
+        let outcome: "removed" | "missing" | undefined;
+        try {
+          outcome = await recoverOne(lease);
+        } finally {
+          lease.close(outcome !== undefined);
+        }
+        result[outcome].push(processId);
+      } catch {
+        result.unresolved.push(processId);
+      }
+    }
+    return result;
+  }
+
+  let recovery: Promise<ContainerRecovery> | undefined;
+  let initialized = false;
+
+  const backend: DockerSandbox = {
     awaitCleanup: true,
     supports,
+    recover() {
+      recovery ??= recoverAbandoned().then(result => {
+        initialized = result.unresolved.length === 0;
+        return result;
+      }).catch(error => {
+        initialized = false;
+        throw error;
+      }).finally(() => { recovery = undefined; });
+      return recovery;
+    },
     async execute(request, signal, report) {
       if (!supports(request)) throw new ToolRequestError("SANDBOX_UNAVAILABLE");
-      if (!report || !claimProcessSlot(report)) {
+      const slot = report && claimProcessSlot(report, (id, session) => acknowledgeCleanup(directory, id, session));
+      if (!report || !slot) {
         return trackProcess(backend, request, signal, progress => backend.execute(request, signal, progress));
       }
       signal.throwIfAborted();
       const timeout = AbortSignal.timeout(request.commandTimeoutMs);
       const stop = AbortSignal.any([signal, timeout]);
-      const name = "arcbase-" + randomUUID();
+      let lease: ContainerLease;
+      try {
+        if (!initialized || recovery) await Promise.race([backend.recover(), aborted(stop, slot)]);
+        stop.throwIfAborted();
+        if (!initialized) throw new ToolRequestError("RECOVERY_REQUIRED");
+        lease = reserveContainer(directory, { ...slot, image, graceMs: request.terminationGraceMs ?? 5000 });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ToolRequestError) throw error;
+        throw new ToolRequestError(timeout.aborted ? "COMMAND_TIMEOUT" : "SANDBOX_UNAVAILABLE");
+      }
+      const { name } = lease;
       const args = ["--input-type=module", "-e", runner, "--", request.snapshot.digest,
         request.executable, ...request.args];
       let id: string | undefined;
       let creationPending = true;
+      let verifiedOwner = false;
       let mayBeRunning = false;
       report({ state: "creating", containerName: name });
       try {
         const created = await control([
           "create", "--name", name, "--pull=never", "--interactive", "--init", "--network=none",
+          ...Object.entries(lease.labels).flatMap(([key, value]) => ["--label", key + "=" + value]),
           "--read-only", "--user", user, "--cap-drop=ALL", "--security-opt=no-new-privileges=true",
           "--pids-limit=128", "--memory=1g", "--memory-swap=1g", "--cpus=2",
           "--tmpfs", "/workspace:" + workspace, "--tmpfs", "/tmp:" + temporary,
@@ -149,10 +238,12 @@ export function createDockerSandbox({
         if (!/^[a-f0-9]{64}$/.test(created)) throw new ToolRequestError("SANDBOX_UNAVAILABLE");
         id = created;
         creationPending = false;
+        lease.bind(id);
         stop.throwIfAborted();
         report({ state: "verifying", containerId: id });
-        const inspect = ["container", "inspect", "--format", "{{json .}}", id];
-        verifyContainer(await control(inspect, stop), image, args);
+        const inspected = await inspectOwned(lease, id, stop);
+        verifiedOwner = true;
+        verifyContainer(inspected, image, args);
         report({ state: "starting", containerId: id });
         mayBeRunning = true;
         const child = spawn(dockerPath, [...host, "start", "--attach", "--interactive", id], {
@@ -193,7 +284,9 @@ export function createDockerSandbox({
           child.once("close", resolve);
         });
         const [code] = await Promise.all([finished, pipeline(snapshotLines(request.snapshot, stop), child.stdin, { signal: stop })]);
-        const { State } = JSON.parse(await control(inspect, stop));
+        verifiedOwner = false;
+        const { State } = JSON.parse(await inspectOwned(lease, id, stop));
+        verifiedOwner = true;
         mayBeRunning = State.Status !== "exited" || State.Running !== false;
         if (headerBytes !== startedHeader.length || mayBeRunning ||
             State.OOMKilled || State.Error || State.ExitCode !== code || code === 125) {
@@ -210,15 +303,26 @@ export function createDockerSandbox({
         if (error instanceof ToolRequestError) throw error;
         throw new ToolRequestError("SANDBOX_UNAVAILABLE");
       } finally {
+        let resolved = false;
         try {
           if (creationPending) id = await recoverContainerId(name);
           if (id) {
-            const termination = mayBeRunning ? await terminate(id, request.terminationGraceMs ?? 5000, report) : undefined;
+            if (!verifiedOwner) await inspectOwned(lease, id);
+            if (!lease.containerId) lease.bind(id);
+            const termination = mayBeRunning ? await terminate(id, lease.graceMs, report) : undefined;
             report({ state: "cleaning", containerId: id, ...(termination && { termination }) });
             await control(["rm", "--volumes", id]);
           }
+          resolved = true;
         } catch {
           throw new ToolRequestError("SANDBOX_CLEANUP_FAILED");
+        } finally {
+          try {
+            lease.close(resolved || "await-recovery");
+          } catch {
+            initialized = false;
+            throw new ToolRequestError(resolved ? "RECOVERY_REQUIRED" : "SANDBOX_CLEANUP_FAILED");
+          }
         }
       }
     },

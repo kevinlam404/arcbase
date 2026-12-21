@@ -9,7 +9,7 @@ export type { StopReason } from "./task.js";
 export { createFileTools } from "./tools/filesystem.js";
 export { createCommandTool } from "./tools/command.js";
 export { listProcesses, type ProcessSnapshot } from "./tools/process.js";
-export { createDockerSandbox } from "./tools/docker.js";
+export { createDockerSandbox, type DockerSandbox, type ContainerRecovery } from "./tools/docker.js";
 export type { CommandSandbox, SandboxEntry, SandboxProgress, SandboxRequest, SandboxResult, SandboxSnapshot } from "./tools/sandbox.js";
 export { createTaskWorktree, recoverTaskWorktree, type TaskWorktree } from "./worktree.js";
 

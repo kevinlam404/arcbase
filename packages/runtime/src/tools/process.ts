@@ -15,6 +15,7 @@ interface ProcessRecord {
   termination?: NonNullable<SandboxProgress["termination"]>;
   startedAt: number;
   finishedAt?: number;
+  recoveredAt?: number;
   exitCode?: number;
   error?: ToolError;
 }
@@ -22,27 +23,45 @@ interface ProcessRecord {
 export type ProcessSnapshot = Readonly<ProcessRecord & { durationMs: number; holdsSlot: boolean }>;
 
 const records = new WeakMap<object, ProcessRecord[]>();
-const pendingReports = new WeakSet<(progress: SandboxProgress) => void>();
+const sessionIds = new WeakMap<object, string>();
+const pendingReports = new WeakMap<(progress: SandboxProgress) => void, { sessionId: string; record: ProcessRecord }>();
+const cleanupChecks = new WeakMap<ProcessRecord, () => boolean>();
 const historyLimit = 40;
 const phases: readonly ProcessState[] = [
   "preparing", "creating", "verifying", "starting", "running", "terminating", "forcing", "cleaning",
 ];
 
-export function claimProcessSlot(report: (progress: SandboxProgress) => void) {
-  return pendingReports.delete(report);
+export function claimProcessSlot(
+  report: (progress: SandboxProgress) => void,
+  checkCleanup: (processId: string, sessionId: string) => boolean,
+) {
+  const slot = pendingReports.get(report);
+  pendingReports.delete(report);
+  if (!slot) return;
+  const { record, sessionId } = slot;
+  cleanupChecks.set(record, () => checkCleanup(record.id, sessionId));
+  return { sessionId, processId: record.id };
 }
 
 function holdsSlot(record: ProcessRecord) {
-  return record.finishedAt === undefined || record.state === "cleanup-failed";
+  if (record.finishedAt === undefined) return true;
+  if (record.state !== "cleanup-failed" || record.recoveredAt !== undefined) return false;
+  if (!cleanupChecks.get(record)?.()) return true;
+  record.recoveredAt = Date.now();
+  cleanupChecks.delete(record);
+  return false;
 }
 
 export function listProcesses(session: HarnessSession): readonly ProcessSnapshot[] {
   const now = Date.now();
-  return Object.freeze((records.get(session) ?? []).map(record => Object.freeze({
-    ...record,
-    durationMs: Math.max(0, (record.finishedAt ?? now) - record.startedAt),
-    holdsSlot: holdsSlot(record),
-  })));
+  return Object.freeze((records.get(session) ?? []).map(record => {
+    const held = holdsSlot(record);
+    return Object.freeze({
+      ...record,
+      durationMs: Math.max(0, (record.finishedAt ?? now) - record.startedAt),
+      holdsSlot: held,
+    });
+  }));
 }
 
 export async function trackProcess<T extends SandboxResult>(
@@ -72,7 +91,9 @@ export async function trackProcess<T extends SandboxResult>(
     if (progress.containerId) record.containerId = progress.containerId;
   }
 
-  pendingReports.add(report);
+  const sessionId = sessionIds.get(owner) ?? randomUUID();
+  sessionIds.set(owner, sessionId);
+  pendingReports.set(report, { sessionId, record });
   try {
     const result = await run(report);
     signal.throwIfAborted();
@@ -97,6 +118,7 @@ export async function trackProcess<T extends SandboxResult>(
     throw error;
   } finally {
     pendingReports.delete(report);
+    if (record.state !== "cleanup-failed") cleanupChecks.delete(record);
     record.finishedAt = Date.now();
     processes.splice(processes.indexOf(record), 1);
     processes.push(record);

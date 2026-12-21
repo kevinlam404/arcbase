@@ -14,6 +14,7 @@ export type ToolOutput =
 
 export interface PreparedCall {
   readonly awaitCleanup?: boolean;
+  readonly isFailure?: (output: ToolOutput) => boolean;
   readonly actions: readonly string[];
   readonly summary: string;
   readonly prepareApproval?: (signal: AbortSignal) => Promise<string>;
@@ -207,12 +208,11 @@ export function createToolExecutor(
         const blocked = recheck();
         if (blocked) throw new ToolRequestError(blocked);
       }), call.awaitCleanup);
+      if (usage.consecutiveFailures < limits.maxRepeatedFailures) {
+        usage.consecutiveFailures = call.isFailure?.(data) ? usage.consecutiveFailures + 1 : 0;
+      }
     } catch (error) {
       return executionFailure(error);
-    }
-
-    if (usage.consecutiveFailures < limits.maxRepeatedFailures) {
-      usage.consecutiveFailures = 0;
     }
 
     return deliverOutput(data, limits.maxToolOutputBytes);

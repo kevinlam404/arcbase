@@ -90,11 +90,17 @@ function outputPrefix(text: string, budget: number) {
   return { text: text.slice(0, length), bytes };
 }
 
-function boundedResult({ exitCode, stdout, stderr, truncated }: SandboxResult, maxBytes: number) {
-  if (!Number.isSafeInteger(exitCode) || typeof stdout !== "string" ||
-      typeof stderr !== "string" || typeof truncated !== "boolean") {
-    throw new Error("Invalid sandbox result.");
-  }
+export function isSandboxResult(value: unknown): value is SandboxResult {
+  return typeof value === "object" && value !== null &&
+    "exitCode" in value && Number.isSafeInteger(value.exitCode) &&
+    "stdout" in value && typeof value.stdout === "string" &&
+    "stderr" in value && typeof value.stderr === "string" &&
+    "truncated" in value && typeof value.truncated === "boolean";
+}
+
+function boundedResult(result: SandboxResult, maxBytes: number) {
+  if (!isSandboxResult(result)) throw new Error("Invalid sandbox result.");
+  const { exitCode, stdout, stderr, truncated } = result;
   const budget = maxBytes - resultOverhead(exitCode, truncated);
   let out = outputPrefix(stdout, budget);
   let err = outputPrefix(stderr, budget - out.bytes);
@@ -109,11 +115,16 @@ function boundedResult({ exitCode, stdout, stderr, truncated }: SandboxResult, m
   return { exitCode, stdout: out.text, stderr: err.text, truncated: true };
 }
 
+export const testCommand = "project.test";
+
 export function createCommandTool(
   session: HarnessSession,
   worktree: TaskWorktree,
   sandbox?: CommandSandbox,
+  toolId: "bash" | "test" = "bash",
+  onDispatch?: (digest: string) => void,
 ): ToolHandler {
+  if (toolId !== "bash" && toolId !== "test") throw new ToolRequestError("INVALID_INPUT");
   const changes = worktreeChanges(worktree, session);
   const prepare: ToolHandler = input => {
     if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length !== 1 ||
@@ -123,6 +134,7 @@ export function createCommandTool(
     }
 
     const { command } = input;
+    if (toolId === "test" && command !== testCommand) throw new ToolRequestError("POLICY_DENIED");
     const request = sandboxRequest(session, command);
     const revision = changes.commandRevision;
     requireSandbox(sandbox, request);
@@ -137,6 +149,7 @@ export function createCommandTool(
     return {
       actions: [command],
       awaitCleanup: sandbox.awaitCleanup === true,
+      isFailure: output => isSandboxResult(output) && output.exitCode !== 0,
       summary,
       async prepareApproval(signal) {
         const { digest } = await captureSnapshot(session, worktree, signal, false);
@@ -153,11 +166,12 @@ export function createCommandTool(
           recheck();
           recheckAccess?.();
           signal.throwIfAborted();
+          onDispatch?.(snapshot.digest);
           const result = await sandbox.execute(Object.freeze({ ...request, snapshot }), signal, report);
           return boundedResult(result, request.maxOutputBytes);
         });
       },
     };
   };
-  return Object.freeze(Object.assign(prepare, { binding: Object.freeze({ session, toolId: "bash" }) }));
+  return Object.freeze(Object.assign(prepare, { binding: Object.freeze({ session, toolId }) }));
 }

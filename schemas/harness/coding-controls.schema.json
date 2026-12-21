@@ -30,6 +30,18 @@
       ],
       "additionalProperties": false
     },
+    "search": {
+      "type": "object",
+      "properties": {
+        "maxResults": {"$ref": "#/$defs/limit"},
+        "maxEntries": {"$ref": "#/$defs/limit"},
+        "maxFiles": {"$ref": "#/$defs/limit"},
+        "maxScanBytes": {"$ref": "#/$defs/limit"},
+        "maxSnippetLength": {"$ref": "#/$defs/limit"}
+      },
+      "required": ["maxResults", "maxEntries", "maxFiles", "maxScanBytes", "maxSnippetLength"],
+      "additionalProperties": false
+    },
     "execution": {
       "type": "object",
       "properties": {
@@ -58,7 +70,7 @@
       "additionalProperties": false
     }
   },
-  "required": ["planning", "filesystem", "execution", "recovery"],
+  "required": ["planning", "filesystem", "search", "execution", "recovery"],
   "additionalProperties": false,
   "$defs": {
     "limit": {"type": "integer", "minimum": 1},

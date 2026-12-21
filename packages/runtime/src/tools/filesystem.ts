@@ -8,6 +8,7 @@ import { worktreeChanges, type TaskWorktree } from "../worktree.js";
 import { sameSnapshot, type FileSnapshot } from "./modifications.js";
 import { parseChange, prepareChange, type ChangeLimits } from "./changes.js";
 import { globName, pathMatcher, validPathPart } from "./paths.js";
+import { createSearchTools } from "./search.js";
 
 export async function createFileTools(
   session: HarnessSession,
@@ -98,11 +99,11 @@ export async function createFileTools(
     path: string,
     stat: BigIntStats,
     signal: AbortSignal,
-    forChange: boolean,
+    purpose: "read" | "change" | "search",
   ) {
     if (!stat.isFile() || stat.nlink !== 1n) throw new Error("Unsupported file.");
     if (stat.size > maxFileSizeBytes) throw new ToolRequestError("INPUT_TOO_LARGE");
-    if (!forChange && stat.size > maxToolOutputBytes) throw new ToolRequestError("OUTPUT_TOO_LARGE");
+    if (purpose === "read" && stat.size > maxToolOutputBytes) throw new ToolRequestError("OUTPUT_TOO_LARGE");
 
     const file = await open(path, "r");
     try {
@@ -123,7 +124,7 @@ export async function createFileTools(
       }
 
       if (offset !== size) throw new Error("File size changed.");
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: forChange }).decode(buffer.subarray(0, size));
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: purpose === "change" }).decode(buffer.subarray(0, size));
     } finally {
       await file.close();
     }
@@ -137,7 +138,7 @@ export async function createFileTools(
       async run(signal) {
         const { path, stat } = await resolvePath(parts, signal);
         if (!stat) throw new Error("Missing file.");
-        return readText(path, stat, signal, false);
+        return readText(path, stat, signal, "read");
       },
     };
   };
@@ -177,11 +178,24 @@ export async function createFileTools(
 
   register("read", read);
   register("list", list);
+  if (session.readOnly && controls?.search === undefined) return handlers;
+  if (!("deniedWritePaths" in config) || !Array.isArray(config.deniedWritePaths) ||
+      !("protectedWritePaths" in config) || !Array.isArray(config.protectedWritePaths)) {
+    throw new Error("Missing workspace exclusions.");
+  }
+
+  if (controls?.search !== undefined) {
+    const excluded = new Set(["**/.git/**", "**/.arcbase/**", ...config.deniedReadPaths,
+      ...config.deniedWritePaths, ...config.protectedWritePaths]);
+    const search = createSearchTools(session, controls.search, {
+      resolvePath, readText, maxFileSizeBytes, excluded: pathMatcher([...excluded]),
+    });
+    register("glob", search.glob);
+    register("grep", search.grep);
+  }
   if (session.readOnly) return handlers;
 
-  if (!("deniedWritePaths" in config) || !Array.isArray(config.deniedWritePaths) ||
-      !("protectedWritePaths" in config) || !Array.isArray(config.protectedWritePaths) ||
-      !("maxChangedLinesPerEdit" in config) || typeof config.maxChangedLinesPerEdit !== "number" ||
+  if (!("maxChangedLinesPerEdit" in config) || typeof config.maxChangedLinesPerEdit !== "number" ||
       !("maxDeletedLinesPerEdit" in config) || typeof config.maxDeletedLinesPerEdit !== "number" ||
       !("maxChangedFilesPerTask" in config) || typeof config.maxChangedFilesPerTask !== "number") {
     throw new Error("Missing workspace change controls.");
@@ -229,7 +243,7 @@ export async function createFileTools(
       async function loadOriginal(signal: AbortSignal): Promise<FileSnapshot> {
         const { path, stat } = await resolvePath(parts, signal, true);
         const parent = await lstat(dirname(path), { bigint: true });
-        const content = stat ? await readText(path, stat, signal, true) : null;
+        const content = stat ? await readText(path, stat, signal, "change") : null;
         signal.throwIfAborted();
         return { content, stat, parent };
       }

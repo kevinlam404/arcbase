@@ -84,6 +84,12 @@ controls:
     maxChangedLinesPerEdit: 300
     maxDeletedLinesPerEdit: 100
     maxChangedFilesPerTask: 20
+  search:
+    maxResults: 100
+    maxEntries: 20000
+    maxFiles: 1000
+    maxScanBytes: 8388608
+    maxSnippetLength: 240
   execution:
     isolation: required
     elevatedPrivileges: false

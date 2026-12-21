@@ -31,6 +31,7 @@ export function createTask(timeoutMs: number) {
 
   async function wait<T>(
     start: (signal: AbortSignal) => Promise<T>,
+    awaitCleanup = false,
   ): Promise<T> {
     const stopped = stopReason();
 
@@ -43,11 +44,10 @@ export function createTask(timeoutMs: number) {
 
     try {
       return await new Promise<T>((resolve, reject) => {
-        onAbort = () => reject(signal.reason);
-
-        signal.addEventListener("abort", onAbort, {
-          once: true,
-        });
+        if (!awaitCleanup) {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
 
         start(signal).then(value => {
           const interrupted = stopReason();

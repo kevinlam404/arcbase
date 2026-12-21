@@ -32,6 +32,8 @@ function sandboxRequest(session: HarnessSession, command: string): SandboxReques
     throw new ToolRequestError("POLICY_DENIED");
   }
 
+  const terminationGraceMs = "terminationGraceMs" in execution ? execution.terminationGraceMs : 5000;
+  if (!positiveLimit(terminationGraceMs) || terminationGraceMs > 60000) throw new ToolRequestError("POLICY_DENIED");
   if (resources.maxToolOutputBytes < resultOverhead(Number.MIN_SAFE_INTEGER, false)) {
     throw new ToolRequestError("OUTPUT_TOO_LARGE");
   }
@@ -57,6 +59,7 @@ function sandboxRequest(session: HarnessSession, command: string): SandboxReques
     inheritEnvironment: false,
     shell: false,
     commandTimeoutMs: execution.commandTimeoutMs,
+    terminationGraceMs,
     maxConcurrentProcesses: execution.maxConcurrentProcesses,
     maxOutputBytes: resources.maxToolOutputBytes,
   });
@@ -133,6 +136,7 @@ export function createCommandTool(
 
     return {
       actions: [command],
+      awaitCleanup: sandbox.awaitCleanup === true,
       summary,
       async prepareApproval(signal) {
         const { digest } = await captureSnapshot(session, worktree, signal, false);

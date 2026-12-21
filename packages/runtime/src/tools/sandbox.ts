@@ -10,6 +10,7 @@ export interface SandboxRequest {
   readonly inheritEnvironment: false;
   readonly shell: false;
   readonly commandTimeoutMs: number;
+  readonly terminationGraceMs?: number;
   readonly maxConcurrentProcesses: number;
   readonly maxOutputBytes: number;
 }
@@ -33,12 +34,14 @@ export interface SandboxResult {
 }
 
 export interface SandboxProgress {
-  readonly state: "creating" | "verifying" | "starting" | "running" | "cleaning";
+  readonly state: "creating" | "verifying" | "starting" | "running" | "terminating" | "forcing" | "cleaning";
+  readonly termination?: "graceful" | "forced" | "already-stopped";
   readonly containerName?: string;
   readonly containerId?: string;
 }
 
 export interface CommandSandbox {
+  readonly awaitCleanup?: boolean;
   supports(request: SandboxRequest): boolean;
   execute(
     request: SandboxRequest & { readonly snapshot: SandboxSnapshot },

@@ -110,6 +110,7 @@ controls:
     elevatedPrivileges: false
     network: deny
     commandTimeoutMs: 60000
+    terminationGraceMs: 5000
     maxConcurrentProcesses: 2
     allowedCommands:
       - { id: git.status, executable: git, args: [status] }

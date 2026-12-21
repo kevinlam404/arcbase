@@ -12,6 +12,29 @@ if (!expected || !executable || process.getuid?.() !== 1000 || process.getgid?.(
   process.exit(125);
 }
 
+let group: number | undefined;
+let stopping = false;
+
+function signalGroup(signal: NodeJS.Signals | 0) {
+  if (!group) return false;
+  try {
+    return process.kill(-group, signal);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+function terminate(signal: "SIGTERM" | "SIGINT") {
+  if (stopping) return;
+  stopping = true;
+  if (!group) process.exit(signal === "SIGTERM" ? 143 : 130);
+  signalGroup(signal);
+}
+
+process.on("SIGTERM", () => terminate("SIGTERM"));
+process.on("SIGINT", () => terminate("SIGINT"));
+
 const digest = createHash("sha256");
 process.chdir("/workspace");
 let complete = false;
@@ -36,8 +59,10 @@ if (!complete || digest.digest("hex") !== expected) process.exit(125);
 const child = spawn(executable, args, {
   env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", CI: "true", LANG: "C.UTF-8" },
   stdio: ["ignore", "pipe", "inherit"],
+  detached: true,
   shell: false,
 });
+group = child.pid;
 child.once("error", () => process.exit(125));
 child.once("spawn", () => {
   process.stdout.write("arcbase:started\n");
@@ -45,4 +70,9 @@ child.once("spawn", () => {
 });
 child.once("close", code => {
   process.exitCode = code ?? 125;
+  if (stopping && signalGroup(0)) {
+    const drain = setInterval(() => {
+      if (!signalGroup(0)) clearInterval(drain);
+    }, 50);
+  }
 });

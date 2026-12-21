@@ -13,6 +13,7 @@ export type ToolOutput =
   | { readonly [key: string]: ToolOutput };
 
 export interface PreparedCall {
+  readonly awaitCleanup?: boolean;
   readonly actions: readonly string[];
   readonly summary: string;
   readonly prepareApproval?: (signal: AbortSignal) => Promise<string>;
@@ -98,6 +99,10 @@ export function createToolExecutor(
   requestApproval?: RequestApproval,
 ) {
   function executionFailure(error: unknown): ToolResult {
+    if (error instanceof ToolRequestError &&
+        (error.code === "SANDBOX_CLEANUP_FAILED" || error.code === "COMMAND_TIMEOUT")) {
+      return { success: false, error: error.code };
+    }
     const interrupted = session.task.stopReason();
     if (interrupted) return { success: false, error: interrupted };
     if (error instanceof ToolRequestError) {
@@ -201,7 +206,7 @@ export function createToolExecutor(
       data = await task.wait(signal => run(signal, () => {
         const blocked = recheck();
         if (blocked) throw new ToolRequestError(blocked);
-      }));
+      }), call.awaitCleanup);
     } catch (error) {
       return executionFailure(error);
     }

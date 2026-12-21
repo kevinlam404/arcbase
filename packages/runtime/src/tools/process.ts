@@ -12,6 +12,7 @@ interface ProcessRecord {
   state: ProcessState;
   containerName?: string;
   containerId?: string;
+  termination?: NonNullable<SandboxProgress["termination"]>;
   startedAt: number;
   finishedAt?: number;
   exitCode?: number;
@@ -23,7 +24,9 @@ export type ProcessSnapshot = Readonly<ProcessRecord & { durationMs: number; hol
 const records = new WeakMap<object, ProcessRecord[]>();
 const pendingReports = new WeakSet<(progress: SandboxProgress) => void>();
 const historyLimit = 40;
-const phases: readonly ProcessState[] = ["preparing", "creating", "verifying", "starting", "running", "cleaning"];
+const phases: readonly ProcessState[] = [
+  "preparing", "creating", "verifying", "starting", "running", "terminating", "forcing", "cleaning",
+];
 
 export function claimProcessSlot(report: (progress: SandboxProgress) => void) {
   return pendingReports.delete(report);
@@ -64,6 +67,7 @@ export async function trackProcess<T extends SandboxResult>(
   function report(progress: SandboxProgress) {
     if (record.finishedAt !== undefined || phases.indexOf(progress.state) <= phases.indexOf(record.state)) return;
     record.state = progress.state;
+    if (progress.termination) record.termination = progress.termination;
     if (progress.containerName) record.containerName = progress.containerName;
     if (progress.containerId) record.containerId = progress.containerId;
   }
@@ -80,11 +84,14 @@ export async function trackProcess<T extends SandboxResult>(
     if (code === "SANDBOX_CLEANUP_FAILED") {
       record.state = "cleanup-failed";
       record.error = code;
+    } else if (code === "COMMAND_TIMEOUT") {
+      record.state = "timed-out";
+      record.error = code;
     } else if (signal.aborted) {
       record.state = signal.reason === "TASK_TIMEOUT" ? "timed-out" : "cancelled";
       record.error = signal.reason === "TASK_TIMEOUT" ? "TASK_TIMEOUT" : "TASK_CANCELLED";
     } else {
-      record.state = code === "COMMAND_TIMEOUT" ? "timed-out" : "failed";
+      record.state = "failed";
       record.error = code;
     }
     throw error;

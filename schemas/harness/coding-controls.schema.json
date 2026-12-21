@@ -49,6 +49,7 @@
         "elevatedPrivileges": {"const": false},
         "network": {"const": "deny"},
         "commandTimeoutMs": {"$ref": "#/$defs/limit"},
+        "terminationGraceMs": {"type": "integer", "minimum": 1, "maximum": 60000},
         "maxConcurrentProcesses": {"$ref": "#/$defs/limit"},
         "allowedCommands": {
           "type": "array",

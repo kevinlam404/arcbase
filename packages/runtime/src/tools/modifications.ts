@@ -271,6 +271,7 @@ export function createWorktreeChanges(
   return {
     session, apply, rollback, verifyRoot, close,
     get revision() { return revision; },
+    get hasPendingChanges() { return appliedChanges > 0 || restoring || closed; },
     get commandRevision() {
       if (closed || restoring) throw new ToolRequestError("FILE_CHANGED");
       return revision + appliedChanges;

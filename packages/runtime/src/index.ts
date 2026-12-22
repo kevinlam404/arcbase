@@ -5,6 +5,7 @@ export {
   type SessionError,
 } from "./session.js";
 export { evaluatePolicy } from "./policy.js";
+export { completeTask, type CompletionResult } from "./completion.js";
 export {
   runVerification,
   listVerificationRuns,

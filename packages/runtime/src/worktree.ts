@@ -5,20 +5,47 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 
-import type { RequestApproval } from "./execution.js";
+import { ToolRequestError, type RequestApproval } from "./execution.js";
 import { createWorktreeChanges } from "./tools/modifications.js";
 import type { HarnessSession } from "./session.js";
 import { globName, pathMatcher, validPathPart } from "./tools/paths.js";
 
 export type TaskWorktree = Awaited<ReturnType<typeof createTaskWorktree>>;
 
-const changesByWorktree = new WeakMap<object, ReturnType<typeof createWorktreeChanges>>();
+type WorktreeChanges = ReturnType<typeof createWorktreeChanges>;
+const changesByWorktree = new WeakMap<object, WorktreeChanges>();
+const sessionWorktrees = new WeakMap<HarnessSession, Set<WorktreeChanges>>();
+const gitIdentities = new WeakMap<object, string>();
 
 export function worktreeChanges(worktree: TaskWorktree, session: HarnessSession) {
   const changes = changesByWorktree.get(worktree);
   if (!changes || changes.session !== session) throw new Error("Expected this session's task worktree.");
   changes.verifyRoot();
   return changes;
+}
+
+export function ownsCompletion(session: HarnessSession, worktree: TaskWorktree) {
+  const registered = sessionWorktrees.get(session);
+  const selected = changesByWorktree.get(worktree);
+  if (!registered || !selected || registered.values().next().value !== selected) return false;
+  for (const changes of registered) {
+    if (changes !== selected && changes.hasPendingChanges) return false;
+  }
+  return true;
+}
+
+async function gitIdentity(path: string, commit: string) {
+  const identity = await git(path, "rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD", "--abbrev-ref", "HEAD");
+  const [top, directory, head, branch] = identity.split(/\r?\n/);
+  if (!top || !directory || head !== commit || branch !== "HEAD" || await realpath(top) !== path) {
+    throw new ToolRequestError("FILE_CHANGED");
+  }
+  return identity;
+}
+
+export async function verifyWorktreeHead(worktree: TaskWorktree) {
+  const current = await gitIdentity(worktree.path, worktree.commit).catch(() => null);
+  if (current !== gitIdentities.get(worktree)) throw new ToolRequestError("FILE_CHANGED");
 }
 
 const runGit = promisify(execFile);
@@ -309,8 +336,10 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
   }
 
   let excludedPathCount;
+  let identity;
   try {
     excludedPathCount = await populateWorktree(root, path, commit, session);
+    identity = await gitIdentity(path, commit);
   } catch (error) {
     try {
       await verifyDirectory();
@@ -330,7 +359,9 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
 
     async rollback(requestApproval: RequestApproval) {
       if (!changes) throw new Error("Rollback requires a writable task session.");
-      return changes.rollback(requestApproval);
+      const restored = await changes.rollback(requestApproval);
+      if (restored.length) sessionWorktrees.get(changes.session)?.delete(changes);
+      return restored;
     },
 
     async removeIfClean() {
@@ -343,9 +374,17 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
 
       await git(root, "worktree", "remove", path);
       changes?.close(true);
+      if (changes) sessionWorktrees.get(changes.session)?.delete(changes);
+      gitIdentities.delete(worktree);
       changesByWorktree.delete(worktree);
     },
   });
-  if (changes) changesByWorktree.set(worktree, changes);
+  if (changes) {
+    const registered = sessionWorktrees.get(changes.session) ?? new Set<WorktreeChanges>();
+    registered.add(changes);
+    sessionWorktrees.set(changes.session, registered);
+    changesByWorktree.set(worktree, changes);
+    gitIdentities.set(worktree, identity);
+  }
   return worktree;
 }

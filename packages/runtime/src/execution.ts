@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@arcbase/core";
 import { evaluatePolicy } from "./policy.js";
 import type { HarnessSession } from "./session.js";
-import type { StopReason } from "./task.js";
+import { taskActivity, type StopReason } from "./task.js";
+import type { SandboxRequest } from "./tools/sandbox.js";
 import type { TaskWorktree } from "./worktree.js";
 
 export type ToolOutput =
@@ -13,6 +14,8 @@ export type ToolOutput =
   | readonly ToolOutput[]
   | { readonly [key: string]: ToolOutput };
 
+type CommandDispatch = (digest: string, request: SandboxRequest) => void;
+
 export interface PreparedCall {
   readonly awaitCleanup?: boolean;
   readonly committedOutput?: ToolOutput | undefined;
@@ -20,7 +23,7 @@ export interface PreparedCall {
   readonly actions: readonly string[];
   readonly summary: string;
   readonly prepareApproval?: (signal: AbortSignal) => Promise<string>;
-  readonly run: (signal: AbortSignal, recheckAccess?: () => void, onDispatch?: (digest: string) => void) => Promise<ToolOutput>;
+  readonly run: (signal: AbortSignal, recheckAccess?: () => void, onDispatch?: CommandDispatch) => Promise<ToolOutput>;
   readonly afterSuccess?: (
     output: ToolOutput,
     handlers: ReadonlyMap<string, ToolHandler>,
@@ -69,6 +72,7 @@ export class ToolRequestError extends Error {
 export type ToolError =
   | StopReason
   | ToolRequestError["code"]
+  | "TASK_BUSY"
   | "TOOL_CALL_LIMIT"
   | "APPROVAL_REJECTED"
   | "APPROVAL_FAILED"
@@ -105,7 +109,7 @@ export function createToolExecutor(
   session: HarnessSession,
   handlers: ReadonlyMap<string, ToolHandler>,
   requestApproval?: RequestApproval,
-  onDispatch?: (digest: string) => void,
+  onDispatch?: CommandDispatch,
   resetFailuresOnSuccess = true,
 ) {
   function executionFailure(error: unknown): ToolResult {
@@ -123,7 +127,18 @@ export function createToolExecutor(
     return { success: false, error: "EXECUTION_FAILED" };
   }
 
-  return async function executeTool(
+  return async function executeTool(toolId: string, input: unknown): Promise<ToolResult> {
+    const activity = taskActivity(session.task);
+    if (activity.completion && activity.completion !== handlers) return { success: false, error: "TASK_BUSY" };
+    activity.active++;
+    try {
+      return await execute(toolId, input);
+    } finally {
+      activity.active--;
+    }
+  };
+
+  async function execute(
     toolId: string,
     input: unknown,
   ): Promise<ToolResult> {
@@ -237,5 +252,5 @@ export function createToolExecutor(
     }
 
     return deliverOutput(data, limits.maxToolOutputBytes);
-  };
+  }
 }

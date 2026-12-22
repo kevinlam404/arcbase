@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import type { HarnessSession } from "../session.js";
-import { worktreeChanges, type TaskWorktree } from "../worktree.js";
+import { verifyWorktreeHead, worktreeChanges, type TaskWorktree } from "../worktree.js";
 import type { CommandSandbox, SandboxRequest, SandboxResult } from "./sandbox.js";
 import { captureSnapshot } from "./snapshot.js";
 import { trackProcess } from "./process.js";
@@ -14,7 +14,7 @@ function resultOverhead(exitCode: number, truncated: boolean) {
   return Buffer.byteLength(JSON.stringify({ exitCode, stdout: "", stderr: "", truncated }));
 }
 
-function sandboxRequest(session: HarnessSession, command: string): SandboxRequest {
+export function sandboxRequest(session: HarnessSession, command: string): SandboxRequest {
   const { controls, resources } = session.harness.guardrails;
   const execution = controls?.execution;
   const filesystem = controls?.filesystem;
@@ -162,12 +162,13 @@ export function createCommandTool(
         return trackProcess(session, request, signal, async report => {
           const snapshot = await captureSnapshot(session, worktree, signal, true);
           if (approvedDigest && snapshot.digest !== approvedDigest) throw new ToolRequestError("FILE_CHANGED");
+          if (recordDispatch) await verifyWorktreeHead(worktree);
           requireSandbox(sandbox, request);
           recheck();
           recheckAccess?.();
           signal.throwIfAborted();
           onDispatch?.(snapshot.digest);
-          recordDispatch?.(snapshot.digest);
+          recordDispatch?.(snapshot.digest, request);
           const result = await sandbox.execute(Object.freeze({ ...request, snapshot }), signal, report);
           return boundedResult(result, request.maxOutputBytes);
         });

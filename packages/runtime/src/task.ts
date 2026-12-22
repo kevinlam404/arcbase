@@ -1,4 +1,19 @@
-export type StopReason = "TASK_TIMEOUT" | "TASK_CANCELLED";
+export type StopReason = "TASK_TIMEOUT" | "TASK_CANCELLED" | "TASK_COMPLETED";
+
+interface TaskActivity {
+  active: number;
+  readonly pending: boolean;
+  completion?: object;
+  finish(): void;
+}
+
+const activities = new WeakMap<object, TaskActivity>();
+
+export function taskActivity(task: object) {
+  const activity = activities.get(task);
+  if (!activity) throw new Error("Unknown task.");
+  return activity;
+}
 
 export function createTask(timeoutMs: number) {
   const controller = new AbortController();
@@ -66,11 +81,17 @@ export function createTask(timeoutMs: number) {
     }
   }
 
-  return {
+  const task = {
     stopReason,
     wait,
     cancel() {
       if (!stopReason()) stop("TASK_CANCELLED");
     },
   };
+  activities.set(task, {
+    active: 0,
+    get pending() { return pending > 0; },
+    finish() { stop("TASK_COMPLETED"); },
+  });
+  return task;
 }

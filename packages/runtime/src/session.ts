@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import type { HarnessTool, LoadedHarness, Result } from "@arcbase/core";
+import type { HarnessTool, LoadedHarness, Result, VerificationCheck } from "@arcbase/core";
 import semver from "semver";
 import { createTask } from "./task.js";
 
@@ -26,6 +26,14 @@ export interface HarnessSession {
     consecutiveFailures: number;
     readonly preparedFiles: Set<string>;
   };
+}
+
+const checksBySession = new WeakMap<HarnessSession, readonly VerificationCheck[]>();
+
+export function sessionChecks(session: HarnessSession) {
+  const checks = checksBySession.get(session);
+  if (!checks) throw new Error("Unknown harness session.");
+  return checks;
 }
 
 export function createSession(
@@ -84,15 +92,14 @@ export function createSession(
     }
   }
 
-  return {
-    success: true,
-    data: {
-      harness,
-      mode,
-      readOnly: selected.readOnly,
-      tools,
-      task: createTask(harness.guardrails.resources.taskTimeoutMs),
-      usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
-    },
+  const session: HarnessSession = {
+    harness,
+    mode,
+    readOnly: selected.readOnly,
+    tools,
+    task: createTask(harness.guardrails.resources.taskTimeoutMs),
+    usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
+  checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));
+  return { success: true, data: session };
 }

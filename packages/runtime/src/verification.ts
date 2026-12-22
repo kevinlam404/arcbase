@@ -1,10 +1,11 @@
 import { VERIFICATION_TRIGGERS, type VerificationCheck, type VerificationTrigger } from "@arcbase/core";
 import { createToolExecutor, ToolRequestError, type RequestApproval, type ToolError, type ToolHandler } from "./execution.js";
-import type { HarnessSession } from "./session.js";
+import { sessionChecks, type HarnessSession } from "./session.js";
+import { taskActivity } from "./task.js";
 import { createCommandTool, isSandboxResult, testCommand } from "./tools/command.js";
-import type { CommandSandbox, SandboxResult } from "./tools/sandbox.js";
+import type { CommandSandbox, SandboxRequest, SandboxResult } from "./tools/sandbox.js";
 import { captureSnapshot } from "./tools/snapshot.js";
-import { worktreeChanges, type TaskWorktree } from "./worktree.js";
+import { verifyWorktreeHead, worktreeChanges, type TaskWorktree } from "./worktree.js";
 
 export type VerificationResult = VerificationCheck & (
   | { readonly status: "passed" | "failed"; readonly output: SandboxResult }
@@ -30,6 +31,11 @@ interface VerificationHistory {
 
 const historyLimit = 40;
 const histories = new WeakMap<HarnessSession, VerificationHistory>();
+const dispatchedCommands = new WeakMap<VerificationResult, SandboxRequest>();
+
+export function verifiedCommand(result: VerificationResult) {
+  return dispatchedCommands.get(result);
+}
 
 export function listVerificationRuns(session: HarnessSession, worktree?: TaskWorktree): readonly VerificationRun[] {
   const entries = histories.get(session)?.entries ?? [];
@@ -52,7 +58,19 @@ export async function runVerification(
   sandbox?: CommandSandbox,
   requestApproval?: RequestApproval,
 ): Promise<readonly VerificationResult[]> {
-  return runChecks(session, worktree, trigger, { sandbox }, requestApproval);
+  const activity = taskActivity(session.task);
+  const unavailable = session.task.stopReason() === "TASK_COMPLETED" ? "TASK_COMPLETED" :
+    activity.completion ? "TASK_BUSY" : undefined;
+  if (unavailable) {
+    return sessionChecks(session).filter(check => check.trigger === trigger)
+      .map(check => ({ ...check, status: "not-run", error: unavailable }));
+  }
+  activity.active++;
+  try {
+    return await runChecks(session, worktree, trigger, { sandbox }, requestApproval);
+  } finally {
+    activity.active--;
+  }
 }
 
 interface VerificationSource {
@@ -87,7 +105,7 @@ export async function verifyModification(
   });
 }
 
-async function runChecks(
+export async function runChecks(
   session: HarnessSession,
   worktree: TaskWorktree,
   trigger: VerificationTrigger,
@@ -95,9 +113,7 @@ async function runChecks(
   requestApproval?: RequestApproval,
 ): Promise<readonly VerificationResult[]> {
   if (!VERIFICATION_TRIGGERS.includes(trigger)) throw new ToolRequestError("INVALID_INPUT");
-  const checks = session.harness.verification.checks
-    .filter(check => check.trigger === trigger)
-    .map(check => ({ ...check }));
+  const checks = sessionChecks(session).filter(check => check.trigger === trigger);
   if (!checks.length) return [];
 
   const history: VerificationHistory = histories.get(session) ?? { nextId: 1, entries: [] };
@@ -128,25 +144,26 @@ async function runChecks(
     return finish(checks.map(check => ({ ...check, status: "not-run", error: "POLICY_DENIED" })));
   }
 
-  let dispatched = false;
+  let dispatched: SandboxRequest | undefined;
   function checkRevision() {
     if (source.revision !== undefined && worktreeChanges(worktree, session).commandRevision !== source.revision) {
       throw new ToolRequestError("FILE_CHANGED");
     }
   }
-  function onDispatch(current: string) {
+  function onDispatch(current: string, request: SandboxRequest) {
     checkRevision();
     source.digest ??= current;
     if (source.digest !== current) throw new ToolRequestError("FILE_CHANGED");
     digest = current;
-    dispatched = true;
+    dispatched = request;
   }
 
   const commands = source.handlers ?? new Map([
     ["bash", createCommandTool(session, worktree, source.sandbox)],
     ["test", createCommandTool(session, worktree, source.sandbox, "test")],
   ]);
-  const execute = createToolExecutor(session, commands, requestApproval, onDispatch, source.revision === undefined);
+  const automatic = source.revision !== undefined && trigger !== "before-completion";
+  const execute = createToolExecutor(session, commands, requestApproval, onDispatch, !automatic);
   const results: VerificationResult[] = [];
 
   for (const check of checks) {
@@ -160,7 +177,7 @@ async function runChecks(
       results.push({ ...check, status: "not-run", error: "TOOL_UNAVAILABLE" });
       continue;
     }
-    dispatched = false;
+    dispatched = undefined;
     const result = await execute(toolId, { command: check.commandId });
     if (!result.success) {
       const { error } = result;
@@ -174,7 +191,9 @@ async function runChecks(
     } else if (!dispatched || result.outputError || !isSandboxResult(result.data)) {
       results.push({ ...check, status: "error", error: result.outputError ?? "INVALID_OUTPUT" });
     } else {
-      results.push({ ...check, status: result.data.exitCode === 0 ? "passed" : "failed", output: result.data });
+      const checked: VerificationResult = { ...check, status: result.data.exitCode === 0 ? "passed" : "failed", output: result.data };
+      dispatchedCommands.set(checked, dispatched);
+      results.push(checked);
     }
   }
   if (!results.some(result => result.status === "passed")) return finish(results);
@@ -184,6 +203,7 @@ async function runChecks(
   } else {
     try {
       const current = await session.task.wait(signal => captureSnapshot(session, worktree, signal, false));
+      await session.task.wait(() => verifyWorktreeHead(worktree));
       checkRevision();
       invalidated = current.digest !== digest ? "FILE_CHANGED" : session.task.stopReason();
     } catch (error) {

@@ -11,6 +11,40 @@ export type VerificationResult = VerificationCheck & (
   | { readonly status: "not-run" | "error"; readonly error: ToolError | "INVALID_OUTPUT" }
 );
 
+export interface VerificationRun {
+  readonly id: number;
+  readonly trigger: VerificationTrigger;
+  readonly worktreePath: string;
+  readonly commit: string;
+  readonly snapshotDigest: string | null;
+  readonly startedAt: number;
+  readonly finishedAt: number;
+  readonly durationMs: number;
+  readonly results: readonly VerificationResult[];
+}
+
+interface VerificationHistory {
+  nextId: number;
+  entries: { worktree: WeakRef<TaskWorktree>; run: VerificationRun }[];
+}
+
+const historyLimit = 40;
+const histories = new WeakMap<HarnessSession, VerificationHistory>();
+
+export function listVerificationRuns(session: HarnessSession, worktree?: TaskWorktree): readonly VerificationRun[] {
+  const entries = histories.get(session)?.entries ?? [];
+  return Object.freeze(entries
+    .filter(entry => worktree === undefined || entry.worktree.deref() === worktree)
+    .map(entry => entry.run));
+}
+
+export function latestVerificationRun(session: HarnessSession, worktree: TaskWorktree, trigger: VerificationTrigger) {
+  if (!worktree) return undefined;
+  return histories.get(session)?.entries.findLast(entry =>
+    entry.worktree.deref() === worktree && entry.run.trigger === trigger
+  )?.run;
+}
+
 export async function runVerification(
   session: HarnessSession,
   worktree: TaskWorktree,
@@ -23,11 +57,35 @@ export async function runVerification(
     .filter(check => check.trigger === trigger)
     .map(check => ({ ...check }));
   if (!checks.length) return [];
-  if (session.readOnly) {
-    return checks.map(check => ({ ...check, status: "not-run", error: "POLICY_DENIED" }));
+
+  const history: VerificationHistory = histories.get(session) ?? { nextId: 1, entries: [] };
+  histories.set(session, history);
+  const id = history.nextId++;
+  const startedAt = Date.now();
+  let digest: string | undefined;
+
+  function finish(results: VerificationResult[]) {
+    const finishedAt = Date.now();
+    for (const result of results) {
+      if ("output" in result) Object.freeze(result.output);
+      Object.freeze(result);
+    }
+    const run = Object.freeze({
+      id, trigger, worktreePath: worktree.path, commit: worktree.commit,
+      snapshotDigest: digest ?? null, startedAt, finishedAt,
+      durationMs: Math.max(0, finishedAt - startedAt),
+      results: Object.freeze(results),
+    });
+    history.entries.push({ worktree: new WeakRef(worktree), run });
+    history.entries.sort((a, b) => a.run.id - b.run.id);
+    if (history.entries.length > historyLimit) history.entries.shift();
+    return run.results;
   }
 
-  let digest: string | undefined;
+  if (session.readOnly) {
+    return finish(checks.map(check => ({ ...check, status: "not-run", error: "POLICY_DENIED" })));
+  }
+
   let dispatched = false;
   function onDispatch(current: string) {
     digest ??= current;
@@ -66,20 +124,22 @@ export async function runVerification(
       results.push({ ...check, status: result.data.exitCode === 0 ? "passed" : "failed", output: result.data });
     }
   }
-  if (!results.some(result => result.status === "passed")) return results;
+  if (!results.some(result => result.status === "passed")) return finish(results);
   let invalidated: ToolError | undefined;
   if (blocked === "FILE_CHANGED") {
     invalidated = blocked;
-  } else if (!session.task.stopReason()) {
+  } else {
     try {
       const current = await session.task.wait(signal => captureSnapshot(session, worktree, signal, false));
-      if (current.digest !== digest) invalidated = "FILE_CHANGED";
+      invalidated = current.digest !== digest ? "FILE_CHANGED" : session.task.stopReason();
     } catch (error) {
       invalidated = error instanceof ToolRequestError ? error.code : session.task.stopReason() ?? "EXECUTION_FAILED";
     }
   }
-  if (!invalidated) return results;
-  return results.map((result, index) => result.status === "passed"
-    ? { ...checks[index]!, status: "error", error: invalidated }
-    : result);
+  if (!invalidated) return finish(results);
+  return finish(results.map(result => {
+    if (result.status !== "passed") return result;
+    const { id, commandId, trigger, required } = result;
+    return { id, commandId, trigger, required, status: "error", error: invalidated };
+  }));
 }

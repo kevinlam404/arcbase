@@ -157,7 +157,7 @@ export function createCommandTool(
         approvedDigest = digest;
         return summary + " on snapshot " + digest;
       },
-      async run(signal, recheckAccess) {
+      async run(signal, recheckAccess, recordDispatch) {
         recheck();
         return trackProcess(session, request, signal, async report => {
           const snapshot = await captureSnapshot(session, worktree, signal, true);
@@ -167,11 +167,12 @@ export function createCommandTool(
           recheckAccess?.();
           signal.throwIfAborted();
           onDispatch?.(snapshot.digest);
+          recordDispatch?.(snapshot.digest);
           const result = await sandbox.execute(Object.freeze({ ...request, snapshot }), signal, report);
           return boundedResult(result, request.maxOutputBytes);
         });
       },
     };
   };
-  return Object.freeze(Object.assign(prepare, { binding: Object.freeze({ session, toolId }) }));
+  return Object.freeze(Object.assign(prepare, { binding: Object.freeze({ session, toolId, worktree }) }));
 }

@@ -3,6 +3,7 @@ import type { Result } from "@arcbase/core";
 import { evaluatePolicy } from "./policy.js";
 import type { HarnessSession } from "./session.js";
 import type { StopReason } from "./task.js";
+import type { TaskWorktree } from "./worktree.js";
 
 export type ToolOutput =
   | string
@@ -14,16 +15,22 @@ export type ToolOutput =
 
 export interface PreparedCall {
   readonly awaitCleanup?: boolean;
+  readonly committedOutput?: ToolOutput | undefined;
   readonly isFailure?: (output: ToolOutput) => boolean;
   readonly actions: readonly string[];
   readonly summary: string;
   readonly prepareApproval?: (signal: AbortSignal) => Promise<string>;
-  readonly run: (signal: AbortSignal, recheckAccess?: () => void) => Promise<ToolOutput>;
+  readonly run: (signal: AbortSignal, recheckAccess?: () => void, onDispatch?: (digest: string) => void) => Promise<ToolOutput>;
+  readonly afterSuccess?: (
+    output: ToolOutput,
+    handlers: ReadonlyMap<string, ToolHandler>,
+    requestApproval?: RequestApproval,
+  ) => Promise<ToolOutput>;
 }
 
 export interface ToolHandler {
   (input: unknown): PreparedCall;
-  readonly binding?: { readonly session: HarnessSession; readonly toolId: string };
+  readonly binding?: { readonly session: HarnessSession; readonly toolId: string; readonly worktree?: TaskWorktree };
 }
 
 export type RequestApproval = (request: {
@@ -98,6 +105,8 @@ export function createToolExecutor(
   session: HarnessSession,
   handlers: ReadonlyMap<string, ToolHandler>,
   requestApproval?: RequestApproval,
+  onDispatch?: (digest: string) => void,
+  resetFailuresOnSuccess = true,
 ) {
   function executionFailure(error: unknown): ToolResult {
     if (error instanceof ToolRequestError &&
@@ -207,9 +216,21 @@ export function createToolExecutor(
       data = await task.wait(signal => run(signal, () => {
         const blocked = recheck();
         if (blocked) throw new ToolRequestError(blocked);
-      }), call.awaitCleanup);
+      }, onDispatch), call.awaitCleanup);
+    } catch (error) {
+      if (error !== "TASK_TIMEOUT" && error !== "TASK_CANCELLED") return executionFailure(error);
+      const committed = call.committedOutput;
+      if (committed === undefined || task.stopReason() !== error) return executionFailure(error);
+      data = committed;
+    }
+
+    try {
       if (usage.consecutiveFailures < limits.maxRepeatedFailures) {
-        usage.consecutiveFailures = call.isFailure?.(data) ? usage.consecutiveFailures + 1 : 0;
+        if (call.isFailure?.(data)) usage.consecutiveFailures++;
+        else if (resetFailuresOnSuccess && !call.afterSuccess) usage.consecutiveFailures = 0;
+      }
+      if (call.afterSuccess) {
+        data = await call.afterSuccess(data, handlers, requestApproval);
       }
     } catch (error) {
       return executionFailure(error);

@@ -1,10 +1,10 @@
 import { VERIFICATION_TRIGGERS, type VerificationCheck, type VerificationTrigger } from "@arcbase/core";
-import { createToolExecutor, ToolRequestError, type RequestApproval, type ToolError } from "./execution.js";
+import { createToolExecutor, ToolRequestError, type RequestApproval, type ToolError, type ToolHandler } from "./execution.js";
 import type { HarnessSession } from "./session.js";
 import { createCommandTool, isSandboxResult, testCommand } from "./tools/command.js";
 import type { CommandSandbox, SandboxResult } from "./tools/sandbox.js";
 import { captureSnapshot } from "./tools/snapshot.js";
-import type { TaskWorktree } from "./worktree.js";
+import { worktreeChanges, type TaskWorktree } from "./worktree.js";
 
 export type VerificationResult = VerificationCheck & (
   | { readonly status: "passed" | "failed"; readonly output: SandboxResult }
@@ -52,6 +52,48 @@ export async function runVerification(
   sandbox?: CommandSandbox,
   requestApproval?: RequestApproval,
 ): Promise<readonly VerificationResult[]> {
+  return runChecks(session, worktree, trigger, { sandbox }, requestApproval);
+}
+
+interface VerificationSource {
+  sandbox?: CommandSandbox | undefined;
+  handlers?: ReadonlyMap<string, ToolHandler>;
+  revision?: number;
+  digest?: string;
+  blocked?: ToolError;
+}
+
+export async function verifyModification(
+  session: HarnessSession,
+  worktree: TaskWorktree,
+  revision: number,
+  handlers: ReadonlyMap<string, ToolHandler>,
+  requestApproval?: RequestApproval,
+) {
+  const results: VerificationResult[] = [];
+  const source: VerificationSource = { handlers, revision };
+  for (const trigger of ["after-edit", "after-change"] as const) {
+    results.push(...await runChecks(session, worktree, trigger, source, requestApproval));
+  }
+  if (results.length && results.every(result => result.status === "passed") &&
+      session.usage.consecutiveFailures < session.harness.guardrails.resources.maxRepeatedFailures) {
+    session.usage.consecutiveFailures = 0;
+  }
+  return results.map(result => {
+    const { id, status, required } = result;
+    return "output" in result
+      ? { id, status, required, exitCode: result.output.exitCode }
+      : { id, status, required, error: result.error };
+  });
+}
+
+async function runChecks(
+  session: HarnessSession,
+  worktree: TaskWorktree,
+  trigger: VerificationTrigger,
+  source: VerificationSource,
+  requestApproval?: RequestApproval,
+): Promise<readonly VerificationResult[]> {
   if (!VERIFICATION_TRIGGERS.includes(trigger)) throw new ToolRequestError("INVALID_INPUT");
   const checks = session.harness.verification.checks
     .filter(check => check.trigger === trigger)
@@ -87,38 +129,49 @@ export async function runVerification(
   }
 
   let dispatched = false;
+  function checkRevision() {
+    if (source.revision !== undefined && worktreeChanges(worktree, session).commandRevision !== source.revision) {
+      throw new ToolRequestError("FILE_CHANGED");
+    }
+  }
   function onDispatch(current: string) {
-    digest ??= current;
-    if (digest !== current) throw new ToolRequestError("FILE_CHANGED");
+    checkRevision();
+    source.digest ??= current;
+    if (source.digest !== current) throw new ToolRequestError("FILE_CHANGED");
+    digest = current;
     dispatched = true;
   }
 
-  const execute = createToolExecutor(session, new Map([
-    ["bash", createCommandTool(session, worktree, sandbox, "bash", onDispatch)],
-    ["test", createCommandTool(session, worktree, sandbox, "test", onDispatch)],
-  ]), requestApproval);
+  const commands = source.handlers ?? new Map([
+    ["bash", createCommandTool(session, worktree, source.sandbox)],
+    ["test", createCommandTool(session, worktree, source.sandbox, "test")],
+  ]);
+  const execute = createToolExecutor(session, commands, requestApproval, onDispatch, source.revision === undefined);
   const results: VerificationResult[] = [];
-  let blocked: ToolError | undefined;
 
   for (const check of checks) {
-    blocked ??= session.task.stopReason();
+    const blocked = source.blocked ?? session.task.stopReason();
     if (blocked) {
       results.push({ ...check, status: "not-run", error: blocked });
       continue;
     }
     const toolId = check.commandId === testCommand ? "test" : "bash";
+    if (commands.get(toolId)?.binding?.worktree !== worktree) {
+      results.push({ ...check, status: "not-run", error: "TOOL_UNAVAILABLE" });
+      continue;
+    }
     dispatched = false;
     const result = await execute(toolId, { command: check.commandId });
     if (!result.success) {
       const { error } = result;
       if (error === "SANDBOX_CLEANUP_FAILED" || error === "RECOVERY_REQUIRED" ||
           error === "TASK_TIMEOUT" || error === "TASK_CANCELLED" || error === "FILE_CHANGED") {
-        blocked = error;
+        source.blocked = error;
       }
       const interrupted = error === "COMMAND_TIMEOUT" || error === "SANDBOX_CLEANUP_FAILED" ||
         error === "EXECUTION_FAILED" || (dispatched && (error === "TASK_TIMEOUT" || error === "TASK_CANCELLED"));
       results.push({ ...check, status: interrupted ? "error" : "not-run", error });
-    } else if (result.outputError || !isSandboxResult(result.data)) {
+    } else if (!dispatched || result.outputError || !isSandboxResult(result.data)) {
       results.push({ ...check, status: "error", error: result.outputError ?? "INVALID_OUTPUT" });
     } else {
       results.push({ ...check, status: result.data.exitCode === 0 ? "passed" : "failed", output: result.data });
@@ -126,17 +179,19 @@ export async function runVerification(
   }
   if (!results.some(result => result.status === "passed")) return finish(results);
   let invalidated: ToolError | undefined;
-  if (blocked === "FILE_CHANGED") {
-    invalidated = blocked;
+  if (source.blocked === "FILE_CHANGED") {
+    invalidated = source.blocked;
   } else {
     try {
       const current = await session.task.wait(signal => captureSnapshot(session, worktree, signal, false));
+      checkRevision();
       invalidated = current.digest !== digest ? "FILE_CHANGED" : session.task.stopReason();
     } catch (error) {
       invalidated = error instanceof ToolRequestError ? error.code : session.task.stopReason() ?? "EXECUTION_FAILED";
     }
   }
   if (!invalidated) return finish(results);
+  source.blocked ??= invalidated;
   return finish(results.map(result => {
     if (result.status !== "passed") return result;
     const { id, commandId, trigger, required } = result;

@@ -2,8 +2,9 @@ import type { BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { ToolRequestError, type ToolHandler } from "../execution.js";
+import { ToolRequestError, type ToolHandler, type ToolOutput } from "../execution.js";
 import type { HarnessSession } from "../session.js";
+import { verifyModification } from "../verification.js";
 import { worktreeChanges, type TaskWorktree } from "../worktree.js";
 import { sameSnapshot, type FileSnapshot } from "./modifications.js";
 import { parseChange, prepareChange, type ChangeLimits } from "./changes.js";
@@ -249,8 +250,11 @@ export async function createFileTools(
       }
 
       let reviewed: FileSnapshot | undefined;
+      let appliedRevision: number | undefined;
+      let committedOutput: ToolOutput | undefined;
 
       return {
+        get committedOutput() { return committedOutput; },
         actions: protectedPath ? ["filesystem.protected-write"] : [],
         summary,
         async prepareApproval(signal) {
@@ -270,15 +274,32 @@ export async function createFileTools(
           if (stopped) throw stopped;
           if (changed) {
             changes?.apply(path, original, content, protectedPath);
+            appliedRevision = changes?.commandRevision;
             files.add(key);
           }
           if (changes) {
-            return { applied: changed, path: relativePath, created: original.content === null, bytes, added, deleted };
+            const output = { applied: changed, path: relativePath, created: original.content === null, bytes, added, deleted };
+            if (changed) committedOutput = output;
+            return output;
           }
           return {
             applied: false, path: relativePath, wouldCreate: original.content === null,
             wouldChange: changed, bytes, added, deleted,
           };
+        },
+        async afterSuccess(output, handlers, requestApproval) {
+          if (appliedRevision === undefined || typeof workspace === "string" ||
+              !output || typeof output !== "object" || !("applied" in output) || !output.applied) return output;
+          try {
+            const verification = await verifyModification(session, workspace, appliedRevision, handlers, requestApproval);
+            if (!verification.length) return output;
+            const report = { ...output, verification };
+            if (Buffer.byteLength(JSON.stringify(report)) <= resources.maxToolOutputBytes) return report;
+            return { applied: true, verificationError: "OUTPUT_TOO_LARGE" };
+          } catch (error) {
+            const verificationError = error instanceof ToolRequestError ? error.code : "EXECUTION_FAILED";
+            return { ...output, verificationError };
+          }
         },
       };
     };

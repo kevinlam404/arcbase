@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@arcbase/core": "workspace:*",
+    "gpt-tokenizer": "4.1.2",
     "ignore": "7.0.18",
     "koffi": "3.5.1",
     "semver": "^7.8.6"

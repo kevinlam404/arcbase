@@ -105,8 +105,7 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
   const maxScanBytes = limit("maxScanBytes");
   const maxSnippetLength = limit("maxSnippetLength");
   const output = session.harness.context.toolOutput;
-  const conservativeTokenBytes = output.maxTokens;
-  const maxBytes = Math.min(session.harness.guardrails.resources.maxToolOutputBytes, conservativeTokenBytes);
+  const maxBytes = session.harness.guardrails.resources.maxToolOutputBytes;
 
   function parseSearch(tool: "grep" | "glob", input: unknown) {
     if (!input || typeof input !== "object" || Object.keys(input).some(key =>
@@ -148,6 +147,17 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
     const results: Match[] = [];
     const positions: Cursor[] = [];
     const page = () => ({ results, skipped, truncated: reason !== null, reason, nextCursor });
+
+    function exceedsOutputLimit(candidate: ReturnType<typeof page>) {
+      checkTask();
+      const text = JSON.stringify(candidate);
+      if (Buffer.byteLength(text) > maxBytes) return true;
+      try {
+        return session.context.countTokens(text) > session.context.maxToolOutputTokens;
+      } catch {
+        throw new ToolRequestError("TOKEN_COUNT_FAILED");
+      }
+    }
 
     function checkTask() {
       signal.throwIfAborted();
@@ -293,11 +303,18 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
     }
 
     await walk([], []);
-    while (Buffer.byteLength(JSON.stringify(page())) > maxBytes) {
-      if (results.length < 2) throw new ToolRequestError("OUTPUT_TOO_LARGE");
-      results.pop();
-      stop("output", positions.pop()!);
+    if (!exceedsOutputLimit(page())) return page();
+    let fitting = 0;
+    let oversized = results.length;
+    while (oversized - fitting > 1) {
+      const count = Math.floor((fitting + oversized) / 2);
+      stop("output", positions[count]!);
+      if (exceedsOutputLimit({ ...page(), results: results.slice(0, count) })) oversized = count;
+      else fitting = count;
     }
+    if (!fitting) throw new ToolRequestError("OUTPUT_TOO_LARGE");
+    results.length = fitting;
+    stop("output", positions[fitting]!);
     return page();
   }
 

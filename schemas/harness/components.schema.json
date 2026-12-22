@@ -27,6 +27,7 @@
     }
   },
   "$defs": {
+    "tokenLimit": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
     "domain": {
       "type": "object",
       "properties": {
@@ -175,9 +176,9 @@
             "maxToolCalls": {"type": "integer", "minimum": 1},
             "maxRepeatedFailures": {"type": "integer", "minimum": 1},
             "taskTimeoutMs": {"type": "integer", "minimum": 1, "maximum": 2147483647},
-            "maxInputTokens": {"type": "integer", "minimum": 1},
-            "maxOutputTokens": {"type": "integer", "minimum": 1},
-            "maxContextTokens": {"type": "integer", "minimum": 1},
+            "maxInputTokens": {"$ref": "#/$defs/tokenLimit"},
+            "maxOutputTokens": {"$ref": "#/$defs/tokenLimit"},
+            "maxContextTokens": {"$ref": "#/$defs/tokenLimit"},
             "maxToolOutputBytes": {"type": "integer", "minimum": 1},
             "maxCostUsd": {"type": "number", "minimum": 0}
           },
@@ -231,7 +232,7 @@
               "id": {"type": "string", "pattern": "\\S"},
               "layer": {"enum": ["system", "domain", "environment", "tools", "memory", "task", "history"]},
               "priority": {"type": "integer", "minimum": 0},
-              "maxTokens": {"type": "integer", "minimum": 1},
+              "maxTokens": {"$ref": "#/$defs/tokenLimit"},
               "required": {"type": "boolean"},
               "retrieval": {"enum": ["static", "relevance", "recency", "hybrid"]},
               "loading": {"enum": ["eager", "on-demand", "relevant"]},
@@ -241,7 +242,7 @@
             "additionalProperties": false
           }
         },
-        "reservedOutputTokens": {"type": "integer", "minimum": 1},
+        "reservedOutputTokens": {"$ref": "#/$defs/tokenLimit"},
         "compaction": {
           "type": "object",
           "properties": {
@@ -261,7 +262,7 @@
         "toolOutput": {
           "type": "object",
           "properties": {
-            "maxTokens": {"type": "integer", "minimum": 1},
+            "maxTokens": {"$ref": "#/$defs/tokenLimit"},
             "defaultDetail": {"enum": ["concise", "detailed"]},
             "pagination": {"type": "boolean"},
             "preserveErrors": {"type": "boolean"}

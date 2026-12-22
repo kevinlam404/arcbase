@@ -1,0 +1,210 @@
+import { createRequire } from "node:module";
+import type { ContextSource, LoadedHarness } from "@arcbase/core";
+import { taskActivity, type createTask, type StopReason } from "./task.js";
+
+export interface ContextPart {
+  readonly sourceId: string;
+  readonly text: string;
+  readonly kind?: "text" | "tool-result";
+}
+
+export interface TokenUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+}
+
+export type TokenCounter = (text: string) => number;
+export type TokenEncoding = "o200k_base" | "cl100k_base";
+
+const require = createRequire(import.meta.url);
+const ordinaryText = { disallowedSpecial: new Set<string>() };
+
+function encodingCounter(encoding: TokenEncoding): TokenCounter {
+  type CountTokens = typeof import("gpt-tokenizer/encoding/o200k_base").countTokens;
+  let count: CountTokens | undefined;
+  return text => {
+    if (!count) {
+      const tokenizer: { countTokens: CountTokens } = require(`gpt-tokenizer/encoding/${encoding}`);
+      count = tokenizer.countTokens;
+    }
+    return count(text, ordinaryText);
+  };
+}
+
+type Limit = "SOURCE_LIMIT" | "TOOL_OUTPUT_LIMIT" | "CONTEXT_LIMIT" | "INPUT_LIMIT";
+type BudgetError = Limit | StopReason | "TASK_BUSY" | "OUTPUT_LIMIT" | "UNKNOWN_SOURCE" |
+  "MISSING_SOURCE" | "INVALID_CONTEXT" | "TOKEN_COUNT_FAILED";
+
+interface CountedPart extends ContextPart {
+  readonly tokens: number;
+}
+
+type BudgetFailure = { readonly success: false; readonly error: BudgetError; readonly sourceId?: string };
+
+interface ContextPlan {
+  readonly success: true;
+  readonly parts: readonly CountedPart[];
+  readonly omitted: readonly { readonly sourceId: string; readonly index: number; readonly reason: Limit }[];
+  readonly inputTokens: number;
+  readonly maxOutputTokens: number;
+  readonly remainingContextTokens: number;
+  readonly needsCompaction: boolean;
+  readonly framingTokens: number;
+}
+
+export type ContextReservation = BudgetFailure | (ContextPlan & {
+  settle(usage: TokenUsage): void;
+  release(): void;
+});
+
+function validCount(value: number) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export function createContextBudget(
+  harness: LoadedHarness,
+  task: ReturnType<typeof createTask>,
+  customCounter?: TokenCounter,
+  encoding: TokenEncoding = "o200k_base",
+) {
+  const counter = customCounter ?? encodingCounter(encoding);
+  function countTokens(text: string) {
+    const count = counter(text);
+    if (!validCount(count) || (text.length > 0 && count === 0)) {
+      throw new RangeError("Invalid token count.");
+    }
+    return count;
+  }
+  const { maxInputTokens, maxOutputTokens, maxContextTokens } = harness.guardrails.resources;
+  const { reservedOutputTokens, compaction, toolOutput } = harness.context;
+  const toolLimit = toolOutput.maxTokens;
+  const threshold = compaction.enabled ? compaction.threshold : Infinity;
+  const sources = new Map(harness.context.sources.map(source => [source.id, { ...source }]));
+  const priority = [...sources.values()].sort((a, b) =>
+    Number(b.required) - Number(a.required) || b.priority - a.priority);
+  const activity = taskActivity(task);
+  let usedInput = 0;
+  let usedOutput = 0;
+  let pending: TokenUsage | undefined;
+
+  function selectContext(parts: readonly ContextPart[], framingTokens: number): ContextPlan | BudgetFailure {
+    if (!Array.isArray(parts) || !validCount(framingTokens)) return { success: false, error: "INVALID_CONTEXT" };
+    const output = Math.min(reservedOutputTokens, maxOutputTokens - usedOutput);
+    if (output <= 0) return { success: false, error: "OUTPUT_LIMIT" };
+    if (usedInput >= maxInputTokens) return { success: false, error: "INPUT_LIMIT" };
+    const window = maxContextTokens - output;
+    const available = Math.min(window, maxInputTokens - usedInput);
+    const exhausted = available < window ? "INPUT_LIMIT" : "CONTEXT_LIMIT";
+    if (framingTokens > available) return { success: false, error: exhausted };
+
+    const groups = new Map<ContextSource, number[]>();
+    const measured: CountedPart[] = [];
+    for (const part of parts) {
+      if (!part) return { success: false, error: "INVALID_CONTEXT" };
+      const { sourceId, text, kind = "text" } = part;
+      const source = sources.get(sourceId);
+      if (!source) return { success: false, error: "UNKNOWN_SOURCE", sourceId };
+      if (typeof text !== "string" || !text.trim() || (kind !== "text" && kind !== "tool-result")) {
+        return { success: false, error: "INVALID_CONTEXT", sourceId };
+      }
+      let tokens: number;
+      try {
+        tokens = countTokens(text);
+      } catch {
+        return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
+      }
+      const indices = groups.get(source) ?? [];
+      indices.push(measured.length);
+      groups.set(source, indices);
+      measured.push(Object.freeze({ sourceId, text, kind, tokens }));
+    }
+
+    let input = framingTokens;
+    const skipped = new Map<number, Limit>();
+    for (const source of priority) {
+      const indices = groups.get(source);
+      if (!indices) {
+        if (source.required) return { success: false, error: "MISSING_SOURCE", sourceId: source.id };
+        continue;
+      }
+      let remaining = source.maxTokens;
+      for (const index of indices) {
+        const { tokens, kind } = measured[index]!;
+        let reason: Limit | undefined;
+        if (kind === "tool-result" && tokens > toolLimit) reason = "TOOL_OUTPUT_LIMIT";
+        else if (tokens > remaining) reason = "SOURCE_LIMIT";
+        else if (tokens > available - input) reason = exhausted;
+        if (reason) {
+          if (source.required) return { success: false, error: reason, sourceId: source.id };
+          skipped.set(index, reason);
+        } else {
+          remaining -= tokens;
+          input += tokens;
+        }
+      }
+    }
+    return Object.freeze({
+      success: true,
+      framingTokens,
+      parts: Object.freeze(measured.filter((_, index) => !skipped.has(index))),
+      omitted: Object.freeze([...skipped].map(([index, reason]) =>
+        Object.freeze({ sourceId: measured[index]!.sourceId, index, reason }))),
+      inputTokens: input,
+      maxOutputTokens: output,
+      remainingContextTokens: window - input,
+      needsCompaction: input / window >= threshold,
+    });
+  }
+
+  function reserve(parts: readonly ContextPart[], framingTokens = 0): ContextReservation {
+    const stopped = task.stopReason();
+    if (stopped) return { success: false, error: stopped };
+    if (activity.active || activity.pending || activity.completion) return { success: false, error: "TASK_BUSY" };
+    activity.active++;
+    try {
+      const plan = selectContext(parts, framingTokens);
+      const interrupted = task.stopReason();
+      if (interrupted) return { success: false, error: interrupted };
+      if (!plan.success) return plan;
+      const reservation = { inputTokens: plan.inputTokens, outputTokens: plan.maxOutputTokens };
+      pending = reservation;
+      function release() {
+        if (pending !== reservation) throw new Error("Context reservation already closed.");
+        pending = undefined;
+        activity.active--;
+      }
+      return Object.freeze({
+        ...plan,
+        release,
+        settle({ inputTokens, outputTokens }: TokenUsage) {
+          if (!validCount(inputTokens) || !validCount(outputTokens) ||
+              !validCount(usedInput + inputTokens) || !validCount(usedOutput + outputTokens)) {
+            throw new RangeError("Expected nonnegative safe integer token usage.");
+          }
+          release();
+          usedInput += inputTokens;
+          usedOutput += outputTokens;
+        },
+      });
+    } finally {
+      if (!pending) activity.active--;
+    }
+  }
+
+  return Object.freeze({
+    counting: "tokenizer" as const,
+    encoding: customCounter ? "custom" as const : encoding,
+    countTokens,
+    maxToolOutputTokens: toolLimit,
+    reserve,
+    get usage() {
+      return Object.freeze({
+        inputTokens: usedInput, outputTokens: usedOutput,
+        reservedInputTokens: pending?.inputTokens ?? 0,
+        reservedOutputTokens: pending?.outputTokens ?? 0,
+        remainingInputTokens: Math.max(0, maxInputTokens - usedInput - (pending?.inputTokens ?? 0)),
+        remainingOutputTokens: Math.max(0, maxOutputTokens - usedOutput - (pending?.outputTokens ?? 0)),
+      });
+    },
+  });
+}

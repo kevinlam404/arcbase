@@ -56,6 +56,7 @@ export class ToolRequestError extends Error {
     | "POLICY_DENIED"
     | "INPUT_TOO_LARGE"
     | "OUTPUT_TOO_LARGE"
+    | "TOKEN_COUNT_FAILED"
     | "CHANGE_LIMIT"
     | "DELETION_LIMIT"
     | "FILE_LIMIT"

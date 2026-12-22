@@ -5,6 +5,7 @@ export {
   type SessionError,
 } from "./session.js";
 export { evaluatePolicy } from "./policy.js";
+export type { ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
 export { completeTask, type CompletionResult } from "./completion.js";
 export {
   runVerification,

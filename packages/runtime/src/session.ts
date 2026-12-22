@@ -2,16 +2,19 @@ import { createRequire } from "node:module";
 import type { HarnessTool, LoadedHarness, Result, VerificationCheck } from "@arcbase/core";
 import semver from "semver";
 import { createTask } from "./task.js";
+import { createContextBudget, type TokenCounter, type TokenEncoding } from "./context.js";
 
 const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
 
 export interface RuntimeSupport {
+  readonly countTokens?: TokenCounter;
+  readonly tokenEncoding?: TokenEncoding;
   readonly capabilities: ReadonlySet<string>;
   readonly isReadOnlyTool: (tool: HarnessTool) => boolean;
 }
 
 export interface SessionError {
-  readonly code: "UNKNOWN_MODE" | "INCOMPATIBLE_RUNTIME" | "MISSING_CAPABILITY" | "UNSAFE_TOOL";
+  readonly code: "UNKNOWN_MODE" | "INCOMPATIBLE_RUNTIME" | "MISSING_CAPABILITY" | "UNSAFE_TOOL" | "INVALID_TOKENIZER";
   readonly message: string;
 }
 
@@ -21,6 +24,7 @@ export interface HarnessSession {
   readonly readOnly: boolean;
   readonly tools: readonly HarnessTool[];
   readonly task: ReturnType<typeof createTask>;
+  readonly context: ReturnType<typeof createContextBudget>;
   readonly usage: {
     toolCalls: number;
     consecutiveFailures: number;
@@ -92,12 +96,19 @@ export function createSession(
     }
   }
 
+  const { countTokens, tokenEncoding } = support ?? {};
+  if ((countTokens !== undefined && typeof countTokens !== "function") ||
+      (tokenEncoding !== undefined && (countTokens || !["o200k_base", "cl100k_base"].includes(tokenEncoding)))) {
+    return { success: false, error: { code: "INVALID_TOKENIZER", message: "Choose one supported encoding or a custom token counter." } };
+  }
+  const task = createTask(harness.guardrails.resources.taskTimeoutMs);
   const session: HarnessSession = {
     harness,
     mode,
     readOnly: selected.readOnly,
     tools,
-    task: createTask(harness.guardrails.resources.taskTimeoutMs),
+    task,
+    context: createContextBudget(harness, task, countTokens, tokenEncoding),
     usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
   checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));

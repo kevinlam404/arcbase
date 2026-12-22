@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import type { ContextSource, LoadedHarness } from "@arcbase/core";
+import type { SystemInstructionResult } from "./prompt.js";
 import { taskActivity, type createTask, type StopReason } from "./task.js";
 
 export interface ContextPart {
@@ -33,7 +34,7 @@ function encodingCounter(encoding: TokenEncoding): TokenCounter {
 
 type Limit = "SOURCE_LIMIT" | "TOOL_OUTPUT_LIMIT" | "CONTEXT_LIMIT" | "INPUT_LIMIT";
 type BudgetError = Limit | StopReason | "TASK_BUSY" | "OUTPUT_LIMIT" | "UNKNOWN_SOURCE" |
-  "MISSING_SOURCE" | "INVALID_CONTEXT" | "TOKEN_COUNT_FAILED";
+  "MISSING_SOURCE" | "INVALID_CONTEXT" | "INVALID_SYSTEM_SOURCE" | "TOKEN_COUNT_FAILED";
 
 interface CountedPart extends ContextPart {
   readonly tokens: number;
@@ -64,6 +65,7 @@ function validCount(value: number) {
 export function createContextBudget(
   harness: LoadedHarness,
   task: ReturnType<typeof createTask>,
+  assembleSystemInstructions: () => SystemInstructionResult,
   customCounter?: TokenCounter,
   encoding: TokenEncoding = "o200k_base",
 ) {
@@ -99,11 +101,20 @@ export function createContextBudget(
 
     const groups = new Map<ContextSource, number[]>();
     const measured: CountedPart[] = [];
-    for (const part of parts) {
+    let systemPart: ContextPart | undefined;
+    for (let index = 0; index < parts.length; index++) {
+      const part = parts[index];
       if (!part) return { success: false, error: "INVALID_CONTEXT" };
       const { sourceId, text, kind = "text" } = part;
       const source = sources.get(sourceId);
       if (!source) return { success: false, error: "UNKNOWN_SOURCE", sourceId };
+      if (source.layer === "system") {
+        if (index !== 0 || kind !== "text" || !source.required) {
+          return { success: false, error: "INVALID_SYSTEM_SOURCE", sourceId };
+        }
+        systemPart = part;
+        continue;
+      }
       if (typeof text !== "string" || !text.trim() || (kind !== "text" && kind !== "tool-result")) {
         return { success: false, error: "INVALID_CONTEXT", sourceId };
       }
@@ -114,10 +125,17 @@ export function createContextBudget(
         return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
       }
       const indices = groups.get(source) ?? [];
-      indices.push(measured.length);
+      indices.push(index);
       groups.set(source, indices);
-      measured.push(Object.freeze({ sourceId, text, kind, tokens }));
+      measured[index] = Object.freeze({ sourceId, text, kind, tokens });
     }
+
+    const system = assembleSystemInstructions();
+    if (!system.success) return system;
+    if (!systemPart) return { success: false, error: "MISSING_SOURCE", sourceId: system.data.sourceId };
+    if (systemPart !== system.data) return { success: false, error: "INVALID_SYSTEM_SOURCE" };
+    measured[0] = Object.freeze({ ...system.data, tokens: system.tokens });
+    groups.set(sources.get(system.data.sourceId)!, [0]);
 
     let input = framingTokens;
     const skipped = new Map<number, Limit>();

@@ -3,6 +3,7 @@ import type { HarnessTool, LoadedHarness, Result, VerificationCheck } from "@arc
 import semver from "semver";
 import { createTask } from "./task.js";
 import { createContextBudget, type TokenCounter, type TokenEncoding } from "./context.js";
+import { createInstructionAssembler, type SystemInstructionResult } from "./prompt.js";
 
 const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
 
@@ -25,6 +26,7 @@ export interface HarnessSession {
   readonly tools: readonly HarnessTool[];
   readonly task: ReturnType<typeof createTask>;
   readonly context: ReturnType<typeof createContextBudget>;
+  readonly assembleSystemInstructions: () => SystemInstructionResult;
   readonly usage: {
     toolCalls: number;
     consecutiveFailures: number;
@@ -102,13 +104,16 @@ export function createSession(
     return { success: false, error: { code: "INVALID_TOKENIZER", message: "Choose one supported encoding or a custom token counter." } };
   }
   const task = createTask(harness.guardrails.resources.taskTimeoutMs);
+  const assemble = createInstructionAssembler(harness, mode);
+  const assembleSystemInstructions = (): SystemInstructionResult => assemble(session);
   const session: HarnessSession = {
     harness,
     mode,
     readOnly: selected.readOnly,
     tools,
     task,
-    context: createContextBudget(harness, task, countTokens, tokenEncoding),
+    context: createContextBudget(harness, task, assembleSystemInstructions, countTokens, tokenEncoding),
+    assembleSystemInstructions,
     usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
   checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));

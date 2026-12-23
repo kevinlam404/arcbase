@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,13 +10,62 @@ import { ToolRequestError, type RequestApproval } from "./execution.js";
 import { createWorktreeChanges } from "./tools/modifications.js";
 import type { HarnessSession } from "./session.js";
 import { globName, pathMatcher, validPathPart } from "./tools/paths.js";
+import type { SandboxSnapshot } from "./tools/sandbox.js";
 
 export type TaskWorktree = Awaited<ReturnType<typeof createTaskWorktree>>;
 
 type WorktreeChanges = ReturnType<typeof createWorktreeChanges>;
 const changesByWorktree = new WeakMap<object, WorktreeChanges>();
 const sessionWorktrees = new WeakMap<HarnessSession, Set<WorktreeChanges>>();
-const gitIdentities = new WeakMap<object, string>();
+type GitBaseline = Map<string, { head?: string; staged?: string }>;
+const gitState = new WeakMap<TaskWorktree, { identity: string; baseline: GitBaseline }>();
+
+function fileIdentity(mode: string, hash: string) {
+  return process.platform === "win32" ? hash : mode + " " + hash;
+}
+
+function changeCode(before: string | undefined, after: string | undefined) {
+  if (before === after) return " ";
+  return !before ? "A" : !after ? "D" : "M";
+}
+
+export async function inspectWorktree(
+  session: HarnessSession,
+  worktree: TaskWorktree,
+  snapshot: SandboxSnapshot,
+  command: "git.status" | "git.diff",
+  signal: AbortSignal,
+) {
+  worktreeChanges(worktree, session);
+  const baseline = gitState.get(worktree)?.baseline;
+  if (!baseline) throw new ToolRequestError("WORKTREE_CONFLICT");
+  const denied = workspaceRestrictions(session);
+  const current = new Map<string, string>();
+  const algorithm = worktree.commit.length === 64 ? "sha256" : "sha1";
+  for (const { path, executable, content } of snapshot.entries) {
+    signal.throwIfAborted();
+    if (!content) continue;
+    const hash = createHash(algorithm).update("blob " + content.size + "\0");
+    hash.update(new Uint8Array(await content.arrayBuffer()));
+    current.set(path, fileIdentity(executable ? "100755" : "100644", hash.digest("hex")));
+  }
+  const lines: string[] = [];
+  const paths = new Set([...baseline.keys(), ...current.keys()]);
+  for (const path of paths) {
+    signal.throwIfAborted();
+    if (denied(path)) continue;
+    const { head, staged } = baseline.get(path) ?? {};
+    const file = current.get(path);
+    if (command === "git.diff") {
+      const code = changeCode(head, file);
+      if (code !== " ") lines.push(code + "\t" + path);
+    } else {
+      const code = changeCode(head, staged) + changeCode(staged, file);
+      if (code !== "  ") lines.push((code === " A" ? "??" : code) + " " + path);
+    }
+  }
+  return { exitCode: 0, stdout: lines.join("\n"), stderr: "", truncated: false };
+}
 
 export function worktreeChanges(worktree: TaskWorktree, session: HarnessSession) {
   const changes = changesByWorktree.get(worktree);
@@ -45,7 +95,7 @@ async function gitIdentity(path: string, commit: string) {
 
 export async function verifyWorktreeHead(worktree: TaskWorktree) {
   const current = await gitIdentity(worktree.path, worktree.commit).catch(() => null);
-  if (current !== gitIdentities.get(worktree)) throw new ToolRequestError("FILE_CHANGED");
+  if (current !== gitState.get(worktree)?.identity) throw new ToolRequestError("FILE_CHANGED");
 }
 
 const runGit = promisify(execFile);
@@ -235,6 +285,7 @@ async function populateWorktree(root: string, target: string, commit: string, se
 
   const hidden = [...skipped].filter(name => missing.has(name));
   const stagedPaths = new Set<string>();
+  const baseline: GitBaseline = new Map();
   await gitRecords(root, ["ls-tree", "-r", "-z", commit], record => {
     const name = record.slice(record.indexOf("\t") + 1);
     stagedPaths.add(name);
@@ -242,6 +293,10 @@ async function populateWorktree(root: string, target: string, commit: string, se
       index.set(name, record);
       excluded.add(name);
       hidden.push(name);
+    } else if (record.startsWith("100644 blob ") || record.startsWith("100755 blob ")) {
+      const [mode, , hash] = record.slice(0, record.indexOf("\t")).split(" ");
+      if (!mode || !hash) throw new Error("Invalid Git tree entry.");
+      baseline.set(name, { head: fileIdentity(mode, hash) });
     }
   });
 
@@ -250,6 +305,13 @@ async function populateWorktree(root: string, target: string, commit: string, se
   await gitRecords(root, [...stagedDiff, "--diff-filter=D", commit], name => stagedPaths.delete(name));
   const intent = [...index.keys()].filter(name => !excluded.has(name) && !stagedPaths.has(name));
   for (const name of intent) index.delete(name);
+  for (const [name, record] of index) {
+    if (excluded.has(name)) continue;
+    const [mode, hash] = record.split(" ", 2);
+    if (!mode || !hash) throw new Error("Invalid Git index entry.");
+    baseline.set(name, { ...baseline.get(name), staged: fileIdentity(mode, hash) });
+  }
+  for (const name of hidden) baseline.delete(name);
 
   await git(target, "read-tree", "--empty");
   if (index.size) {
@@ -277,7 +339,7 @@ async function populateWorktree(root: string, target: string, commit: string, se
   }
   const stopped = session?.task.stopReason();
   if (stopped) throw new Error(stopped);
-  return excluded.size;
+  return { excludedPathCount: excluded.size, baseline };
 }
 
 export async function recoverTaskWorktree(
@@ -335,10 +397,10 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
     }
   }
 
-  let excludedPathCount;
+  let populated;
   let identity;
   try {
-    excludedPathCount = await populateWorktree(root, path, commit, session);
+    populated = await populateWorktree(root, path, commit, session);
     identity = await gitIdentity(path, commit);
   } catch (error) {
     try {
@@ -355,7 +417,7 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
     path,
     commit,
     sourceHasChanges,
-    excludedPathCount,
+    excludedPathCount: populated.excludedPathCount,
 
     async rollback(requestApproval: RequestApproval) {
       if (!changes) throw new Error("Rollback requires a writable task session.");
@@ -375,7 +437,7 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
       await git(root, "worktree", "remove", path);
       changes?.close(true);
       if (changes) sessionWorktrees.get(changes.session)?.delete(changes);
-      gitIdentities.delete(worktree);
+      gitState.delete(worktree);
       changesByWorktree.delete(worktree);
     },
   });
@@ -384,7 +446,7 @@ export async function createTaskWorktree(workspace: string, session?: HarnessSes
     registered.add(changes);
     sessionWorktrees.set(changes.session, registered);
     changesByWorktree.set(worktree, changes);
-    gitIdentities.set(worktree, identity);
+    gitState.set(worktree, { identity, baseline: populated.baseline });
   }
   return worktree;
 }

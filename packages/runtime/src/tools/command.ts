@@ -3,7 +3,7 @@ import { ToolRequestError, type ToolHandler } from "../execution.js";
 import { matchesSessionCommand, type HarnessSession } from "../session.js";
 import { evaluatePolicy } from "../policy.js";
 import { bindTool, defineTool } from "../tool-definitions.js";
-import { verifyWorktreeHead, worktreeChanges, type TaskWorktree } from "../worktree.js";
+import { inspectWorktree, verifyWorktreeHead, worktreeChanges, type TaskWorktree } from "../worktree.js";
 import type { CommandSandbox, SandboxRequest, SandboxResult } from "./sandbox.js";
 import { captureSnapshot } from "./snapshot.js";
 import { trackProcess } from "./process.js";
@@ -46,6 +46,14 @@ export function sandboxRequest(session: HarnessSession, command: string): Sandbo
       !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(selected.executable) ||
       !Array.isArray(selected.args) || selected.args.length > 64 ||
       !selected.args.every((arg: unknown) => typeof arg === "string" && /^[a-zA-Z0-9_:@=.+-]{1,1024}$/.test(arg))) {
+    throw new ToolRequestError("POLICY_DENIED");
+  }
+
+  if (command === "git.diff" || command === "git.status") {
+    if (selected.executable !== "git" || !isDeepStrictEqual(selected.args, [command.slice(4)])) {
+      throw new ToolRequestError("POLICY_DENIED");
+    }
+  } else if (selected.executable.toLowerCase() === "git") {
     throw new ToolRequestError("POLICY_DENIED");
   }
 
@@ -139,8 +147,11 @@ export function createCommandTool(
     if (toolId === "test" && command !== testCommand) throw new ToolRequestError("POLICY_DENIED");
     const request = sandboxRequest(session, command);
     const revision = changes.commandRevision;
-    requireSandbox(sandbox, request);
-    const summary = "Run " + command + " in sandbox " + JSON.stringify([request.executable, ...request.args]);
+    const inspection = command === "git.diff" || command === "git.status" ? command : undefined;
+    if (!inspection) requireSandbox(sandbox, request);
+    const summary = inspection
+      ? "Inspect " + inspection + " changed paths in the task snapshot"
+      : "Run " + command + " in sandbox " + JSON.stringify([request.executable, ...request.args]);
     let approvedDigest: string | undefined;
 
     function recheck() {
@@ -150,7 +161,7 @@ export function createCommandTool(
 
     return {
       actions: [command],
-      awaitCleanup: sandbox.awaitCleanup === true,
+      awaitCleanup: !!inspection || sandbox?.awaitCleanup === true,
       isFailure: output => isSandboxResult(output) && output.exitCode !== 0,
       summary,
       async prepareApproval(signal) {
@@ -164,13 +175,27 @@ export function createCommandTool(
         return trackProcess(session, request, signal, async report => {
           const snapshot = await captureSnapshot(session, worktree, signal, true);
           if (approvedDigest && snapshot.digest !== approvedDigest) throw new ToolRequestError("FILE_CHANGED");
-          if (recordDispatch) await verifyWorktreeHead(worktree);
-          requireSandbox(sandbox, request);
+          if (recordDispatch || inspection) await verifyWorktreeHead(worktree);
+          if (!inspection) requireSandbox(sandbox, request);
           recheck();
           recheckAccess?.();
           signal.throwIfAborted();
           onDispatch?.(snapshot.digest);
           recordDispatch?.(snapshot.digest, request);
+          if (inspection) {
+            const timeout = AbortSignal.timeout(request.commandTimeoutMs);
+            const stop = AbortSignal.any([signal, timeout]);
+            report({ state: "running" });
+            try {
+              const result = await inspectWorktree(session, worktree, snapshot, inspection, stop);
+              stop.throwIfAborted();
+              return boundedResult(result, request.maxOutputBytes);
+            } catch (error) {
+              if (timeout.aborted && !signal.aborted) throw new ToolRequestError("COMMAND_TIMEOUT");
+              throw error;
+            }
+          }
+          if (!sandbox) throw new ToolRequestError("SANDBOX_UNAVAILABLE");
           const result = await sandbox.execute(Object.freeze({ ...request, snapshot }), signal, report);
           return boundedResult(result, request.maxOutputBytes);
         });
@@ -179,7 +204,7 @@ export function createCommandTool(
   };
   return bindTool(prepare, { session, toolId, worktree }, canApprove => {
     const execution = session.harness.guardrails.controls?.execution;
-    if (!sandbox || !execution || typeof execution !== "object" ||
+    if (!execution || typeof execution !== "object" ||
         !("allowedCommands" in execution) || !Array.isArray(execution.allowedCommands)) return;
     try {
       changes.verifyRoot();
@@ -202,7 +227,7 @@ export function createCommandTool(
     if (!commands.length) return;
     return defineTool(toolId, toolId === "test"
       ? "Run the project test suite in the sandbox."
-      : "Run a sandboxed command by ID. Raw shell input is unsupported.", {
+      : "Run a sandboxed command or inspect Git changes by ID. git.diff lists changed paths against HEAD. git.status compares the initial index and current snapshot.", {
       command: { type: "string", enum: commands.sort() },
     });
   });

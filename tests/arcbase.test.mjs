@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { discoverHarnesses, loadHarness } from "../packages/registry/dist/index.js";
+import { parseYaml, validateHarnessManifest } from "../packages/validator/dist/index.js";
+import {
+  completeTask, createCommandTool, createDockerSandbox, createFileTools,
+  createSession, createTaskWorktree, createToolExecutor,
+} from "../packages/runtime/dist/index.js";
+
+const loaded = await loadHarness("registry", "harness/coding");
+assert.equal(loaded.success, true);
+const harness = loaded.data;
+
+test("the built validator ships schemas and validates the discovered coding harness", async () => {
+  const discovered = await discoverHarnesses("registry");
+  assert.deepEqual(discovered.data.map(item => item.id), ["harness/coding"]);
+  const schema = await readFile("packages/validator/dist/schemas/harness/manifest.schema.json", "utf8");
+  assert.equal(JSON.parse(schema).$id, "https://arcbase.dev/schemas/harness/manifest.schema.json");
+  assert.equal(validateHarnessManifest(harness.manifest).success, true);
+  assert.equal(validateHarnessManifest({ ...harness.manifest, id: "../outside" }).success, false);
+  assert.equal(parseYaml("name: first\nname: duplicate").success, false);
+});
+
+test("required Git inspection uses the approved worktree snapshot and never dispatches shell Git", async t => {
+  const root = await mkdtemp(join(tmpdir(), "arcbase-test-"));
+  let tree;
+  const approve = async () => true;
+  t.after(async () => {
+    if (tree) {
+      await tree.rollback(approve);
+      await tree.removeIfClean();
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "core.hooksPath=/dev/null", ...args], { stdio: "pipe" });
+  git("init", "-q");
+  await writeFile(join(root, "demo.ts"), "original");
+  await writeFile(join(root, ".env"), "private");
+  git("add", "demo.ts");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+
+  const session = createSession(harness, "implement", {
+    capabilities: new Set(harness.manifest.requires.capabilities),
+    isReadOnlyTool: () => false,
+  }).data;
+  tree = await createTaskWorktree(root, session);
+  const docker = createDockerSandbox({ dockerPath: resolve("unused-docker"), image: "sha256:" + "0".repeat(64) });
+  const commands = [];
+  let failTests = true;
+  const sandbox = {
+    supports: docker.supports,
+    async execute(request) {
+      commands.push(request.command);
+      const failed = failTests && request.command === "project.test";
+      return { exitCode: failed ? 1 : 0, stdout: "", stderr: "", truncated: false };
+    },
+  };
+  const handlers = await createFileTools(session, tree);
+  const local = createToolExecutor(session, new Map([["bash", createCommandTool(session, tree)]]), approve);
+  const definitions = local.assembleToolDefinitions();
+  assert.deepEqual(definitions.definitions[0].parameters.properties.command.enum, ["git.diff", "git.status"]);
+  assert.equal((await local("bash", { command: "project.build" })).error, "SANDBOX_UNAVAILABLE");
+  assert.equal((await local("bash", { command: "git.diff", args: ["--secret"] })).error, "INVALID_INPUT");
+  handlers.set("bash", createCommandTool(session, tree, sandbox));
+  handlers.set("test", createCommandTool(session, tree, sandbox, "test"));
+  const run = createToolExecutor(session, handlers, approve);
+  const deny = createToolExecutor(session, handlers, async () => false);
+  assert.equal((await deny("bash", { command: "git.diff" })).error, "APPROVAL_REJECTED");
+  assert.equal((await run("bash", { command: "git.push" })).error, "POLICY_DENIED");
+  assert.equal((await run("bash", { command: "git.status" })).data.stdout, "");
+  assert.equal((await run("edit", { path: "demo.ts", oldText: "original", newText: "updated" })).data.applied, true);
+  assert.equal((await run("write", { path: "new.ts", content: "added" })).data.applied, true);
+  const blocked = await completeTask(session, tree, sandbox, approve);
+  assert.deepEqual(blocked.blockers, ["tests"]);
+  failTests = false;
+  const completed = await completeTask(session, tree, sandbox, approve);
+  assert.equal(completed.success, true);
+  const diff = completed.results.find(result => result.id === "diff");
+  assert.equal(diff.status, "passed");
+  assert.deepEqual(diff.output.stdout.split("\n").sort(), ["A\tnew.ts", "M\tdemo.ts"]);
+  assert.deepEqual([...new Set(commands)].sort(), ["project.build", "project.test", "project.typecheck"]);
+  assert.equal(await readFile(join(root, "demo.ts"), "utf8"), "original");
+});

@@ -3,12 +3,14 @@ import { isDeepStrictEqual } from "node:util";
 import type { HarnessTool, LoadedHarness, Result, VerificationCheck } from "@arcbase/core";
 import semver from "semver";
 import { createTask } from "./task.js";
+import type { ContextDocument } from "./retrieval.js";
 import { createContextBudget, type TokenCounter, type TokenEncoding } from "./context.js";
 import { createInstructionAssembler, type SystemInstructionResult } from "./prompt.js";
 
 const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
 
 export interface RuntimeSupport {
+  readonly contextCatalog?: readonly ContextDocument[];
   readonly countTokens?: TokenCounter;
   readonly tokenEncoding?: TokenEncoding;
   readonly capabilities: ReadonlySet<string>;
@@ -119,7 +121,7 @@ export function createSession(
     readOnly: selected.readOnly,
     tools,
     task,
-    context: createContextBudget(harness, task, assembleSystemInstructions, countTokens, tokenEncoding),
+    context: createContextBudget(harness, task, assembleSystemInstructions, countTokens, tokenEncoding, support?.contextCatalog),
     assembleSystemInstructions,
     usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };

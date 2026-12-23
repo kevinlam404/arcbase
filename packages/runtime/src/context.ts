@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
 import type { ContextSource, LoadedHarness } from "@arcbase/core";
-import { injectContext, injectedBatch, isToolError, taskTextError, type DynamicContextInput } from "./injection.js";
+import { fitSearchResult, injectContext, injectedBatch, isToolError, taskTextError, type DynamicContextInput } from "./injection.js";
 import type { SystemInstructionResult } from "./prompt.js";
+import { createRetrieval, isRequestedPart, type ContextDocument } from "./retrieval.js";
 import { toolPartReceipt } from "./tool-definitions.js";
 import { taskActivity, type createTask, type StopReason } from "./task.js";
 
@@ -71,6 +72,7 @@ export function createContextBudget(
   assembleSystemInstructions: () => SystemInstructionResult,
   customCounter?: TokenCounter,
   encoding: TokenEncoding = "o200k_base",
+  catalog: readonly ContextDocument[] = [],
 ) {
   const counter = customCounter ?? encodingCounter(encoding);
   function countTokens(text: string) {
@@ -96,17 +98,44 @@ export function createContextBudget(
   let usedOutput = 0;
   let pending: TokenUsage | undefined;
 
-  function selectContext(parts: readonly ContextPart[], framingTokens: number): ContextPlan | BudgetFailure {
-    if (!Array.isArray(parts) || !validCount(framingTokens)) return { success: false, error: "INVALID_CONTEXT" };
+  function inputCapacity() {
+    if (pending) return { success: false, error: "TASK_BUSY" } as const;
     const output = Math.min(reservedOutputTokens, maxOutputTokens - usedOutput);
-    if (output <= 0) return { success: false, error: "OUTPUT_LIMIT" };
-    if (usedInput >= maxInputTokens) return { success: false, error: "INPUT_LIMIT" };
+    if (output <= 0) return { success: false, error: "OUTPUT_LIMIT" } as const;
+    if (usedInput >= maxInputTokens) return { success: false, error: "INPUT_LIMIT" } as const;
     const window = maxContextTokens - output;
     const available = Math.min(window, maxInputTokens - usedInput);
     const exhausted = available < window ? "INPUT_LIMIT" : "CONTEXT_LIMIT";
+    return { success: true, output, window, available, exhausted } as const;
+  }
+
+  function retrievalCapacity(parts: readonly ContextPart[]) {
+    const capacity = inputCapacity();
+    if (!capacity.success) return capacity;
+    const system = assembleSystemInstructions();
+    if (!system.success) return system;
+    let available = capacity.available - system.tokens;
+    for (const part of parts) {
+      if (!sources.get(part.sourceId)?.required && !(preserveErrors && isToolError(part))) continue;
+      try {
+        available -= countTokens(part.text);
+      } catch {
+        return { success: false, error: "TOKEN_COUNT_FAILED" } as const;
+      }
+    }
+    if (available < 0) return { success: false, error: capacity.exhausted } as const;
+    return { success: true, available } as const;
+  }
+
+  function selectContext(parts: readonly ContextPart[], framingTokens: number): ContextPlan | BudgetFailure {
+    if (!Array.isArray(parts) || !validCount(framingTokens)) return { success: false, error: "INVALID_CONTEXT" };
+    const capacity = inputCapacity();
+    if (!capacity.success) return capacity;
+    const { output, window, available, exhausted } = capacity;
     if (framingTokens > available) return { success: false, error: exhausted };
 
     const required = new Map<ContextSource, number[]>();
+    const requested = new Map<ContextSource, number[]>();
     const optional = new Map<ContextSource, number[]>();
     const measured: CountedPart[] = [];
     let systemPart: ContextPart | undefined;
@@ -156,7 +185,8 @@ export function createContextBudget(
           return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
         }
       }
-      const groups = source.required || (preserveErrors && isToolError(part)) ? required : optional;
+      const groups = source.required || (preserveErrors && isToolError(part))
+        ? required : isRequestedPart(part) ? requested : optional;
       const indices = groups.get(source) ?? [];
       indices.push(index);
       groups.set(source, indices);
@@ -175,7 +205,7 @@ export function createContextBudget(
     let input = framingTokens;
     const skipped = new Map<number, Limit>();
     const budgets = new Map<ContextSource, number>();
-    for (const groups of [required, optional]) {
+    for (const groups of [required, requested, optional]) {
       for (const source of priority) {
         const indices = groups.get(source);
         if (!indices) {
@@ -184,7 +214,21 @@ export function createContextBudget(
         }
         let remaining = budgets.get(source) ?? source.maxTokens;
         for (const index of indices) {
-          const { tokens, kind } = measured[index]!;
+          const part = measured[index]!;
+          const { kind } = part;
+          let tokens = part.tokens;
+          const limit = Math.min(toolLimit, remaining, available - input);
+          if (kind === "tool-result" && tokens > limit) {
+            try {
+              const fitted = fitSearchResult(parts[index]!, limit, countTokens);
+              if (fitted) {
+                measured[index] = Object.freeze({ ...part, ...fitted });
+                tokens = fitted.tokens;
+              }
+            } catch {
+              return { success: false, error: "TOKEN_COUNT_FAILED", sourceId: source.id };
+            }
+          }
           let reason: Limit | undefined;
           if (kind === "tool-result" && tokens > toolLimit) reason = "TOOL_OUTPUT_LIMIT";
           else if (tokens > remaining) reason = "SOURCE_LIMIT";
@@ -254,6 +298,7 @@ export function createContextBudget(
     countTokens,
     maxToolOutputTokens: toolLimit,
     toolSource,
+    ...createRetrieval(task, sources, integrity, catalog, countTokens, harness.guardrails.resources.maxToolOutputBytes, retrievalCapacity),
     inject: (input: DynamicContextInput) => injectContext(task, sources, integrity, input),
     reserve,
     get usage() {

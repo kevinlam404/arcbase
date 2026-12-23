@@ -63,6 +63,10 @@ export class ToolRequestError extends Error {
     | "APPROVAL_REQUIRED"
     | "POLICY_DENIED"
     | "INPUT_TOO_LARGE"
+    | "INPUT_LIMIT"
+    | "OUTPUT_LIMIT"
+    | "CONTEXT_LIMIT"
+    | "TASK_BUSY"
     | "OUTPUT_TOO_LARGE"
     | "TOKEN_COUNT_FAILED"
     | "CHANGE_LIMIT"
@@ -81,7 +85,6 @@ export class ToolRequestError extends Error {
 export type ToolError =
   | StopReason
   | ToolRequestError["code"]
-  | "TASK_BUSY"
   | "TOOL_CALL_LIMIT"
   | "APPROVAL_REJECTED"
   | "APPROVAL_FAILED"

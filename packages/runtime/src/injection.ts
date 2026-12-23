@@ -25,7 +25,9 @@ export type DynamicContextResult =
   | {
       readonly success: false;
       readonly error: StopReason | "INVALID_CONTEXT" | "UNKNOWN_SOURCE" | "INVALID_TASK_SOURCE" |
-        "INVALID_TOOL_RESULT" | "CONTEXT_CONFLICT" | "SENSITIVE_CONTEXT";
+        "INVALID_TOOL_RESULT" | "CONTEXT_CONFLICT" | "SENSITIVE_CONTEXT" | "RETRIEVAL_FAILED" |
+        "TOKEN_COUNT_FAILED" | "SOURCE_LIMIT" | "TASK_BUSY" | "INVALID_SYSTEM_SOURCE" |
+        "INPUT_LIMIT" | "OUTPUT_LIMIT" | "CONTEXT_LIMIT";
       readonly sourceId?: string;
     };
 
@@ -37,6 +39,29 @@ const batches = new WeakMap<ContextPart, {
   task: Task; workspace: ToolWorkspace | undefined; parts: readonly ContextPart[];
 }>();
 const toolErrors = new WeakSet<ContextPart>();
+const searchResults = new WeakSet<ContextPart>();
+
+export function fitSearchResult(part: ContextPart, limit: number, countTokens: (text: string) => number) {
+  if (!searchResults.has(part) || limit <= 0) return;
+  const message = JSON.parse(part.text);
+  const matches = message.result.data;
+  if (!Array.isArray(matches) || matches.length > 32) return;
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const match = matches[i];
+    if (match?.type !== "reference" || typeof match.text !== "string") continue;
+    delete match.text;
+    match.disclosure = "reference";
+    const text = JSON.stringify(message);
+    const tokens = countTokens(text);
+    if (tokens <= limit) return { text, tokens };
+  }
+  while (matches.length > 1) {
+    matches.pop();
+    const text = JSON.stringify(message);
+    const tokens = countTokens(text);
+    if (tokens <= limit) return { text, tokens };
+  }
+}
 
 export function isToolError(part: ContextPart) {
   return toolErrors.has(part);
@@ -138,6 +163,7 @@ export function injectContext(
       if (!text) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
       const part: ContextPart = { sourceId, text, kind: "tool-result" };
       if (recorded.failed) toolErrors.add(part);
+      else if (recorded.toolId === "context_search") searchResults.add(part);
       parts.push(part);
     } else if (role === "user" || role === "assistant") {
       const { text } = entry;
@@ -153,6 +179,10 @@ export function injectContext(
   parts.push({ sourceId: tasks[0]!.id, text: taskText });
   const interrupted = task.stopReason();
   if (interrupted) return { success: false, error: interrupted };
+  return issueContext(task, workspace, parts);
+}
+
+export function issueContext(task: Task, workspace: ToolWorkspace | undefined, parts: readonly ContextPart[]) {
   const batch = Object.freeze({ task, workspace, parts: Object.freeze(parts.map(part => Object.freeze(part))) });
   for (const part of batch.parts) batches.set(part, batch);
   return Object.freeze({ success: true, parts: batch.parts });

@@ -1,0 +1,159 @@
+import type { ContextIntegrityPolicy, ContextSource } from "@arcbase/core";
+import type { ContextPart } from "./context.js";
+import type { ToolResult, ToolWorkspace } from "./execution.js";
+import type { HarnessSession } from "./session.js";
+import type { StopReason } from "./task.js";
+
+export interface ContextReference {
+  readonly sourceId: string;
+  readonly origin: string;
+  readonly text: string;
+}
+
+export type HistoryEntry =
+  | { readonly sourceId: string; readonly role: "user" | "assistant"; readonly text: string }
+  | { readonly sourceId: string; readonly role: "tool"; readonly callId: string; readonly result: ToolResult };
+
+export interface DynamicContextInput {
+  readonly task: string;
+  readonly references?: readonly ContextReference[];
+  readonly history?: readonly HistoryEntry[];
+}
+
+export type DynamicContextResult =
+  | { readonly success: true; readonly parts: readonly ContextPart[] }
+  | {
+      readonly success: false;
+      readonly error: StopReason | "INVALID_CONTEXT" | "UNKNOWN_SOURCE" | "INVALID_TASK_SOURCE" |
+        "INVALID_TOOL_RESULT" | "CONTEXT_CONFLICT" | "SENSITIVE_CONTEXT";
+      readonly sourceId?: string;
+    };
+
+type Task = HarnessSession["task"];
+const results = new WeakMap<ToolResult, {
+  task: Task; workspace: ToolWorkspace; toolId: string; snapshot: string; failed: boolean;
+}>();
+const batches = new WeakMap<ContextPart, {
+  task: Task; workspace: ToolWorkspace | undefined; parts: readonly ContextPart[];
+}>();
+const toolErrors = new WeakSet<ContextPart>();
+
+export function isToolError(part: ContextPart) {
+  return toolErrors.has(part);
+}
+
+export function injectedBatch(part: ContextPart) {
+  return batches.get(part);
+}
+
+export function recordToolResult(task: Task, workspace: ToolWorkspace, toolId: string, result: ToolResult, failed = false) {
+  results.set(result, {
+    task, workspace, toolId, snapshot: JSON.stringify(result),
+    failed: failed || !result.success || result.outputError !== undefined,
+  });
+  return result;
+}
+
+function hasText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+const credentials = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bbearer\s+[\w.~+/=-]+|\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|authorization)\\*["']?\s*[:=]\s*["']?[^\s"',}]+/i;
+
+export function taskTextError(text: string, filterSensitiveData: boolean) {
+  if (!hasText(text)) return "INVALID_CONTEXT";
+  if (filterSensitiveData && credentials.test(text)) return "SENSITIVE_CONTEXT";
+}
+
+export function injectContext(
+  task: Task,
+  sources: ReadonlyMap<string, ContextSource>,
+  integrity: ContextIntegrityPolicy,
+  input: DynamicContextInput,
+): DynamicContextResult {
+  const stopped = task.stopReason();
+  if (stopped) return { success: false, error: stopped };
+  if (!input) return { success: false, error: "INVALID_CONTEXT" };
+  const { task: taskText, references = [], history = [] } = input;
+  const error = taskTextError(taskText, integrity.filterSensitiveData);
+  if (error) return { success: false, error };
+  if (!Array.isArray(references) || !Array.isArray(history)) return { success: false, error: "INVALID_CONTEXT" };
+  const tasks = [...sources.values()].filter(source => source.layer === "task" && source.required);
+  if (tasks.length !== 1) return { success: false, error: "INVALID_TASK_SOURCE" };
+
+  const parts: ContextPart[] = [];
+  let workspace: ToolWorkspace | undefined;
+  function encode(value: object) {
+    if (!integrity.filterSensitiveData) return JSON.stringify(value);
+    let sensitive = false;
+    const text = JSON.stringify(value, (key, field: unknown) => {
+      sensitive ||= credentials.test(key) || (typeof field === "string" && credentials.test(field));
+      return field;
+    });
+    return sensitive || credentials.test(text) ? undefined : text;
+  }
+  const origins = new Map<string, Set<string>>();
+  const callIds = new Set<string>();
+  const usedResults = new Set<ToolResult>();
+  for (const reference of references) {
+    if (!reference) return { success: false, error: "INVALID_CONTEXT" };
+    const { sourceId, origin, text } = reference;
+    if (!hasText(sourceId) || !hasText(origin) || !hasText(text)) return { success: false, error: "INVALID_CONTEXT" };
+    const source = sources.get(sourceId);
+    if (!source) return { success: false, error: "UNKNOWN_SOURCE", sourceId };
+    if (source.layer !== "environment" && source.layer !== "domain") {
+      return { success: false, error: "INVALID_CONTEXT", sourceId };
+    }
+    const key = JSON.stringify([sourceId, origin]);
+    const previous = origins.get(key) ?? new Set<string>();
+    if (integrity.deduplicateSources && previous.has(text)) continue;
+    if (integrity.detectConflicts && previous.size && !previous.has(text)) {
+      return { success: false, error: "CONTEXT_CONFLICT", sourceId };
+    }
+    previous.add(text);
+    origins.set(key, previous);
+    const encoded = encode({ type: "reference", origin, text });
+    if (!encoded) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
+    parts.push({ sourceId, text: encoded });
+  }
+
+  for (const entry of history) {
+    if (!entry) return { success: false, error: "INVALID_CONTEXT" };
+    const { sourceId, role } = entry;
+    if (!hasText(sourceId)) return { success: false, error: "INVALID_CONTEXT" };
+    const source = sources.get(sourceId);
+    if (!source) return { success: false, error: "UNKNOWN_SOURCE", sourceId };
+    if (source.layer !== "history") return { success: false, error: "INVALID_CONTEXT", sourceId };
+    if (role === "tool") {
+      const { callId, result } = entry;
+      const recorded = results.get(result);
+      if (!hasText(callId) || callIds.has(callId) || usedResults.has(result) || recorded?.task !== task ||
+          (workspace !== undefined && recorded.workspace !== workspace)) {
+        return { success: false, error: "INVALID_TOOL_RESULT", sourceId };
+      }
+      workspace = recorded.workspace;
+      callIds.add(callId);
+      usedResults.add(result);
+      const text = encode({ role, callId, toolId: recorded.toolId, result: JSON.parse(recorded.snapshot) });
+      if (!text) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
+      const part: ContextPart = { sourceId, text, kind: "tool-result" };
+      if (recorded.failed) toolErrors.add(part);
+      parts.push(part);
+    } else if (role === "user" || role === "assistant") {
+      const { text } = entry;
+      if (!hasText(text)) return { success: false, error: "INVALID_CONTEXT", sourceId };
+      const encoded = encode({ role, text });
+      if (!encoded) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
+      parts.push({ sourceId, text: encoded });
+    } else {
+      return { success: false, error: "INVALID_CONTEXT", sourceId };
+    }
+  }
+
+  parts.push({ sourceId: tasks[0]!.id, text: taskText });
+  const interrupted = task.stopReason();
+  if (interrupted) return { success: false, error: interrupted };
+  const batch = Object.freeze({ task, workspace, parts: Object.freeze(parts.map(part => Object.freeze(part))) });
+  for (const part of batch.parts) batches.set(part, batch);
+  return Object.freeze({ success: true, parts: batch.parts });
+}

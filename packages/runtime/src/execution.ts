@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@arcbase/core";
 import { evaluatePolicy } from "./policy.js";
+import { recordToolResult } from "./injection.js";
 import { assembleToolDefinitions } from "./tool-definitions.js";
 import type { HarnessSession } from "./session.js";
 import { taskActivity, type StopReason } from "./task.js";
@@ -113,6 +114,8 @@ function deliverOutput(data: ToolOutput, maxBytes: number): ToolResult {
   }
 }
 
+export type ToolWorkspace = TaskWorktree | string | symbol;
+
 export function createToolExecutor(
   session: HarnessSession,
   handlers: ReadonlyMap<string, ToolHandler>,
@@ -122,19 +125,20 @@ export function createToolExecutor(
 ) {
   let workspace: TaskWorktree | string | undefined;
 
-  function matchesWorkspace() {
+  const unbound = Symbol();
+  function resolveWorkspace(): ToolWorkspace | undefined {
     let selected = workspace;
     for (const handler of handlers.values()) {
       const binding = handler.binding;
       const target = binding?.worktree ?? binding?.workspaceRoot;
       if (target === undefined) continue;
-      if (selected !== undefined && target !== selected) return false;
+      if (selected !== undefined && target !== selected) return undefined;
       selected = target;
     }
     workspace = selected;
-    return true;
+    return selected ?? unbound;
   }
-  matchesWorkspace();
+  resolveWorkspace();
 
   function executionFailure(error: unknown): ToolResult {
     if (error instanceof ToolRequestError &&
@@ -153,27 +157,34 @@ export function createToolExecutor(
 
   async function executeTool(toolId: string, input: unknown): Promise<ToolResult> {
     const activity = taskActivity(session.task);
-    if (activity.completion && activity.completion !== handlers) return { success: false, error: "TASK_BUSY" };
+    if (activity.completion && activity.completion !== handlers) {
+      return recordToolResult(session.task, workspace ?? unbound, toolId, { success: false, error: "TASK_BUSY" });
+    }
     activity.active++;
     try {
-      return await execute(toolId, input);
+      const target = resolveWorkspace();
+      const outcome = { failed: false };
+      const result = await execute(toolId, input, target, outcome);
+      return recordToolResult(session.task, target ?? unbound, toolId, result, outcome.failed);
     } finally {
       activity.active--;
     }
   }
 
   return Object.assign(executeTool, {
-    assembleToolDefinitions: () => assembleToolDefinitions(session, handlers, typeof requestApproval === "function", matchesWorkspace),
+    assembleToolDefinitions: () => assembleToolDefinitions(session, handlers, typeof requestApproval === "function", resolveWorkspace),
   });
 
   async function execute(
     toolId: string,
     input: unknown,
+    target: ToolWorkspace | undefined,
+    outcome: { failed: boolean },
   ): Promise<ToolResult> {
     const { usage, task } = session;
     const stopped = task.stopReason();
     if (stopped) return { success: false, error: stopped };
-    if (!matchesWorkspace()) return { success: false, error: "WORKTREE_CONFLICT" };
+    if (target === undefined) return { success: false, error: "WORKTREE_CONFLICT" };
 
     const limits = session.harness.guardrails.resources;
 
@@ -215,7 +226,7 @@ export function createToolExecutor(
     }
 
     function recheck(): ToolRequestError["code"] | undefined {
-      if (!matchesWorkspace()) return "WORKTREE_CONFLICT";
+      if (resolveWorkspace() !== target) return "WORKTREE_CONFLICT";
       if (handlers.get(toolId) !== prepare) return "TOOL_UNAVAILABLE";
       const current = evaluatePolicy(session, toolId, actions);
       if (current === "deny") return "POLICY_DENIED";
@@ -270,12 +281,17 @@ export function createToolExecutor(
     }
 
     try {
+      outcome.failed = call.isFailure?.(data) ?? false;
       if (usage.consecutiveFailures < limits.maxRepeatedFailures) {
-        if (call.isFailure?.(data)) usage.consecutiveFailures++;
+        if (outcome.failed) usage.consecutiveFailures++;
         else if (resetFailuresOnSuccess && !call.afterSuccess) usage.consecutiveFailures = 0;
       }
       if (call.afterSuccess) {
         data = await call.afterSuccess(data, handlers, requestApproval);
+        if (data && typeof data === "object") {
+          outcome.failed ||= "verificationError" in data || ("verification" in data &&
+            Array.isArray(data.verification) && data.verification.some(check => check?.status !== "passed"));
+        }
       }
     } catch (error) {
       return executionFailure(error);

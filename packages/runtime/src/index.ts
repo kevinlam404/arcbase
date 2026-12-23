@@ -8,6 +8,7 @@ export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
 export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
 export type { ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
+export type { ContextReference, DynamicContextInput, DynamicContextResult, HistoryEntry } from "./injection.js";
 export { completeTask, type CompletionResult } from "./completion.js";
 export {
   runVerification,

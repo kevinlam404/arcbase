@@ -1,5 +1,5 @@
 import type { ContextPart } from "./context.js";
-import type { ToolHandler } from "./execution.js";
+import type { ToolHandler, ToolWorkspace } from "./execution.js";
 import { evaluatePolicy } from "./policy.js";
 import type { HarnessSession } from "./session.js";
 import type { StopReason } from "./task.js";
@@ -22,6 +22,7 @@ export type ToolDefinitionResult =
 type DescribeTool = (canApprove: boolean) => ToolDefinition | undefined;
 const descriptions = new WeakMap<ToolHandler, DescribeTool>();
 const issued = new WeakMap<ContextPart, {
+  readonly workspace: ToolWorkspace;
   readonly tokens: number;
   readonly isCurrent: (task: HarnessSession["task"]) => boolean;
 }>();
@@ -59,11 +60,12 @@ export function assembleToolDefinitions(
   session: HarnessSession,
   handlers: ReadonlyMap<string, ToolHandler>,
   canApprove: boolean,
-  matchesWorkspace: () => boolean,
+  resolveWorkspace: () => ToolWorkspace | undefined,
 ): ToolDefinitionResult {
   const stopped = session.task.stopReason();
   if (stopped) return { success: false, error: stopped };
-  if (!matchesWorkspace()) return { success: false, error: "WORKTREE_CONFLICT" };
+  const workspace = resolveWorkspace();
+  if (workspace === undefined) return { success: false, error: "WORKTREE_CONFLICT" };
   const source = session.context.toolSource;
   if (!source) return { success: false, error: "INVALID_TOOL_SOURCE" };
 
@@ -97,13 +99,14 @@ export function assembleToolDefinitions(
   }
   const interrupted = session.task.stopReason();
   if (interrupted) return { success: false, error: interrupted };
-  if (!matchesWorkspace()) return { success: false, error: "WORKTREE_CONFLICT" };
+  if (resolveWorkspace() !== workspace) return { success: false, error: "WORKTREE_CONFLICT" };
   if (tokens > source.maxTokens) return { success: false, error: "SOURCE_LIMIT" };
   freezeSchema(definitions);
   const data = Object.freeze({ sourceId: source.id, text, kind: "text" });
   issued.set(data, {
+    workspace,
     tokens,
-    isCurrent: task => session.task === task && matchesWorkspace() &&
+    isCurrent: task => session.task === task && resolveWorkspace() === workspace &&
       definitions.every(({ name }, i) => handlers.get(name) === bound[i]) &&
       JSON.stringify(available()) === text,
   });

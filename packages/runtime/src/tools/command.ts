@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { ToolRequestError, type ToolHandler } from "../execution.js";
-import type { HarnessSession } from "../session.js";
+import { matchesSessionCommand, type HarnessSession } from "../session.js";
+import { evaluatePolicy } from "../policy.js";
+import { bindTool, defineTool } from "../tool-definitions.js";
 import { verifyWorktreeHead, worktreeChanges, type TaskWorktree } from "../worktree.js";
 import type { CommandSandbox, SandboxRequest, SandboxResult } from "./sandbox.js";
 import { captureSnapshot } from "./snapshot.js";
@@ -40,7 +42,7 @@ export function sandboxRequest(session: HarnessSession, command: string): Sandbo
 
   const matches = execution.allowedCommands.filter(entry => entry?.id === command);
   const selected = matches[0];
-  if (matches.length !== 1 || typeof selected.executable !== "string" ||
+  if (matches.length !== 1 || !matchesSessionCommand(session, command, selected) || typeof selected.executable !== "string" ||
       !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(selected.executable) ||
       !Array.isArray(selected.args) || selected.args.length > 64 ||
       !selected.args.every((arg: unknown) => typeof arg === "string" && /^[a-zA-Z0-9_:@=.+-]{1,1024}$/.test(arg))) {
@@ -175,5 +177,33 @@ export function createCommandTool(
       },
     };
   };
-  return Object.freeze(Object.assign(prepare, { binding: Object.freeze({ session, toolId, worktree }) }));
+  return bindTool(prepare, { session, toolId, worktree }, canApprove => {
+    const execution = session.harness.guardrails.controls?.execution;
+    if (!sandbox || !execution || typeof execution !== "object" ||
+        !("allowedCommands" in execution) || !Array.isArray(execution.allowedCommands)) return;
+    try {
+      changes.verifyRoot();
+    } catch {
+      return;
+    }
+    const commands: string[] = [];
+    for (const entry of execution.allowedCommands) {
+      const command = entry?.id;
+      if (typeof command !== "string" || (toolId === "test" && command !== testCommand)) continue;
+      const decision = evaluatePolicy(session, toolId, [command]);
+      if (decision === "deny" || (decision === "require-approval" && !canApprove)) continue;
+      try {
+        prepare({ command });
+        commands.push(command);
+      } catch (error) {
+        if (!(error instanceof ToolRequestError)) throw error;
+      }
+    }
+    if (!commands.length) return;
+    return defineTool(toolId, toolId === "test"
+      ? "Run the project test suite in the sandbox."
+      : "Run a sandboxed command by ID. Raw shell input is unsupported.", {
+      command: { type: "string", enum: commands.sort() },
+    });
+  });
 }

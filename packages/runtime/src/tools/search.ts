@@ -5,6 +5,7 @@ import ignore from "ignore";
 
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import type { HarnessSession } from "../session.js";
+import { defineTool } from "../tool-definitions.js";
 import { globName, validPathPart } from "./paths.js";
 
 interface SearchWorkspace {
@@ -20,22 +21,37 @@ type Match = string | { path: string; line: number; text: string; clipped: boole
 type IgnoreLayer = { prefix: string; rules: ignore.Ignore };
 
 const maxDepth = 48;
+const maxPatternLength = 512;
+const maxScopeLength = 4096;
+const maxCursorPathLength = 32768;
+const cursorVersion = /^[a-f0-9]{64}$/;
 const binaryControls = /[\x00-\x08\x0e-\x1f\x7f]/;
+
+function exceedsCodePointLimit(value: string, limit: number) {
+  if (value.length <= limit) return false;
+  if (value.length > limit * 2) return true;
+  return [...value].length > limit;
+}
 
 function parseCursor(value: unknown): Cursor {
   if (value === undefined) return { file: "", line: 1 };
-  if (!value || typeof value !== "object" ||
-      !("file" in value) || typeof value.file !== "string" || !value.file || value.file.length > 32768 ||
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !["file", "line", "version"].includes(key)) ||
+      !("file" in value) || typeof value.file !== "string" || !value.file || exceedsCodePointLimit(value.file, maxCursorPathLength) ||
       !("line" in value) || typeof value.line !== "number" || !Number.isSafeInteger(value.line) || value.line < 1) {
     throw new ToolRequestError("INVALID_INPUT");
   }
   const { file, line } = value;
+  if ("version" in value && (typeof value.version !== "string" || !cursorVersion.test(value.version))) {
+    throw new ToolRequestError("INVALID_INPUT");
+  }
   const parts = file.split("/");
   if (file.endsWith("/")) parts.pop();
   if (!parts.length || parts.length > maxDepth || !parts.every(validPathPart)) throw new ToolRequestError("INVALID_INPUT");
   if (line === 1) return { file, line };
-  if (file.endsWith("/") || !("version" in value) || typeof value.version !== "string" ||
-      !/^[a-f0-9]{64}$/.test(value.version)) throw new ToolRequestError("INVALID_INPUT");
+  if (file.endsWith("/") || !("version" in value) || typeof value.version !== "string") {
+    throw new ToolRequestError("INVALID_INPUT");
+  }
   return { file, line, version: value.version };
 }
 
@@ -100,6 +116,7 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
   }
 
   const maxResults = limit("maxResults");
+  const defaultLimit = Math.min(25, maxResults);
   const maxEntries = limit("maxEntries");
   const maxFiles = limit("maxFiles");
   const maxScanBytes = limit("maxScanBytes");
@@ -110,15 +127,15 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
   function parseSearch(tool: "grep" | "glob", input: unknown) {
     if (!input || typeof input !== "object" || Object.keys(input).some(key =>
         !["path", "pattern", "limit", "cursor"].includes(key)) || !("pattern" in input) || typeof input.pattern !== "string" ||
-        !input.pattern || /[\x00-\x1f]|\p{Surrogate}/u.test(input.pattern) || input.pattern.length > 512) {
+        !input.pattern || exceedsCodePointLimit(input.pattern, maxPatternLength) || /[\x00-\x1f]|\p{Surrogate}/u.test(input.pattern)) {
       throw new ToolRequestError("INVALID_INPUT");
     }
     const pattern = input.pattern;
     const matchPath = tool === "glob" ? filePattern(pattern) : undefined;
     const path = "path" in input ? input.path : ".";
-    const count = "limit" in input ? input.limit : Math.min(25, maxResults);
+    const count = "limit" in input ? input.limit : defaultLimit;
     const cursor = parseCursor("cursor" in input ? input.cursor : undefined);
-    if (typeof path !== "string" || path.length > 4096 || typeof count !== "number" ||
+    if (typeof path !== "string" || exceedsCodePointLimit(path, maxScopeLength) || typeof count !== "number" ||
         !Number.isSafeInteger(count) || count < 1 || count > maxResults ||
         cursor.line > workspace.maxFileSizeBytes + 1 ||
         (cursor.file && path !== "." && cursor.file !== path && !cursor.file.startsWith(path + "/")) ||
@@ -329,5 +346,29 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
     };
   }
 
-  return { glob: handler("glob"), grep: handler("grep") };
+  function definition(tool: "grep" | "glob") {
+    const glob = tool === "glob";
+    return defineTool(tool, glob
+      ? "Find files by relative glob using *, ? and **."
+      : "Find case-sensitive literal text in files and return line snippets.", {
+      pattern: { type: "string", minLength: 1, maxLength: maxPatternLength },
+      path: { type: "string", minLength: 1, maxLength: maxScopeLength, default: "." },
+      limit: { type: "integer", minimum: 1, maximum: maxResults, default: defaultLimit },
+      cursor: {
+        type: "object", description: "Pass the previous nextCursor unchanged.",
+        properties: {
+          file: { type: "string", minLength: 1, maxLength: maxCursorPathLength },
+          line: { type: "integer", minimum: 1, maximum: glob ? 1 : workspace.maxFileSizeBytes + 1 },
+          version: { type: "string", pattern: cursorVersion.source },
+        },
+        required: ["file", "line"], additionalProperties: false,
+        ...(!glob && { anyOf: [
+          { properties: { line: { const: 1 } } },
+          { required: ["version"] },
+        ] }),
+      },
+    }, ["pattern"]);
+  }
+
+  return { glob: handler("glob"), grep: handler("grep"), definition };
 }

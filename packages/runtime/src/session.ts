@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { isDeepStrictEqual } from "node:util";
 import type { HarnessTool, LoadedHarness, Result, VerificationCheck } from "@arcbase/core";
 import semver from "semver";
 import { createTask } from "./task.js";
@@ -35,6 +36,12 @@ export interface HarnessSession {
 }
 
 const checksBySession = new WeakMap<HarnessSession, readonly VerificationCheck[]>();
+const commandsBySession = new WeakMap<HarnessSession, Map<string, unknown>>();
+
+export function matchesSessionCommand(session: HarnessSession, id: string, command: unknown) {
+  const commands = commandsBySession.get(session);
+  return commands?.has(id) === true && isDeepStrictEqual(commands.get(id), command);
+}
 
 export function sessionChecks(session: HarnessSession) {
   const checks = checksBySession.get(session);
@@ -117,5 +124,14 @@ export function createSession(
     usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
   checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));
+  const execution = harness.guardrails.controls?.execution;
+  if (execution && typeof execution === "object" && "allowedCommands" in execution && Array.isArray(execution.allowedCommands)) {
+    const commands = new Map<string, unknown>();
+    for (const entry of execution.allowedCommands) {
+      if (typeof entry?.id !== "string") continue;
+      commands.set(entry.id, commands.has(entry.id) ? null : structuredClone(entry));
+    }
+    commandsBySession.set(session, commands);
+  }
   return { success: true, data: session };
 }

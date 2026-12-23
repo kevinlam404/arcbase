@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { ContextSource, LoadedHarness } from "@arcbase/core";
 import type { SystemInstructionResult } from "./prompt.js";
+import { toolPartReceipt } from "./tool-definitions.js";
 import { taskActivity, type createTask, type StopReason } from "./task.js";
 
 export interface ContextPart {
@@ -34,7 +35,7 @@ function encodingCounter(encoding: TokenEncoding): TokenCounter {
 
 type Limit = "SOURCE_LIMIT" | "TOOL_OUTPUT_LIMIT" | "CONTEXT_LIMIT" | "INPUT_LIMIT";
 type BudgetError = Limit | StopReason | "TASK_BUSY" | "OUTPUT_LIMIT" | "UNKNOWN_SOURCE" |
-  "MISSING_SOURCE" | "INVALID_CONTEXT" | "INVALID_SYSTEM_SOURCE" | "TOKEN_COUNT_FAILED";
+  "MISSING_SOURCE" | "INVALID_CONTEXT" | "INVALID_SYSTEM_SOURCE" | "INVALID_TOOL_SOURCE" | "TOKEN_COUNT_FAILED";
 
 interface CountedPart extends ContextPart {
   readonly tokens: number;
@@ -82,6 +83,8 @@ export function createContextBudget(
   const toolLimit = toolOutput.maxTokens;
   const threshold = compaction.enabled ? compaction.threshold : Infinity;
   const sources = new Map(harness.context.sources.map(source => [source.id, { ...source }]));
+  const toolSources = [...sources.values()].filter(source => source.layer === "tools" && source.required);
+  const toolSource = toolSources.length === 1 ? Object.freeze(toolSources[0]!) : undefined;
   const priority = [...sources.values()].sort((a, b) =>
     Number(b.required) - Number(a.required) || b.priority - a.priority);
   const activity = taskActivity(task);
@@ -102,6 +105,7 @@ export function createContextBudget(
     const groups = new Map<ContextSource, number[]>();
     const measured: CountedPart[] = [];
     let systemPart: ContextPart | undefined;
+    let toolReceipt: ReturnType<typeof toolPartReceipt>;
     for (let index = 0; index < parts.length; index++) {
       const part = parts[index];
       if (!part) return { success: false, error: "INVALID_CONTEXT" };
@@ -115,14 +119,23 @@ export function createContextBudget(
         systemPart = part;
         continue;
       }
-      if (typeof text !== "string" || !text.trim() || (kind !== "text" && kind !== "tool-result")) {
-        return { success: false, error: "INVALID_CONTEXT", sourceId };
-      }
       let tokens: number;
-      try {
-        tokens = countTokens(text);
-      } catch {
-        return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
+      if (source.layer === "tools") {
+        const receipt = toolPartReceipt(part);
+        if (toolReceipt || !receipt || source !== toolSource || kind !== "text") {
+          return { success: false, error: "INVALID_TOOL_SOURCE", sourceId };
+        }
+        toolReceipt = receipt;
+        tokens = receipt.tokens;
+      } else {
+        if (typeof text !== "string" || !text.trim() || (kind !== "text" && kind !== "tool-result")) {
+          return { success: false, error: "INVALID_CONTEXT", sourceId };
+        }
+        try {
+          tokens = countTokens(text);
+        } catch {
+          return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
+        }
       }
       const indices = groups.get(source) ?? [];
       indices.push(index);
@@ -130,6 +143,7 @@ export function createContextBudget(
       measured[index] = Object.freeze({ sourceId, text, kind, tokens });
     }
 
+    if (toolReceipt && !toolReceipt.isCurrent(task)) return { success: false, error: "INVALID_TOOL_SOURCE" };
     const system = assembleSystemInstructions();
     if (!system.success) return system;
     if (!systemPart) return { success: false, error: "MISSING_SOURCE", sourceId: system.data.sourceId };
@@ -214,6 +228,7 @@ export function createContextBudget(
     encoding: customCounter ? "custom" as const : encoding,
     countTokens,
     maxToolOutputTokens: toolLimit,
+    toolSource,
     reserve,
     get usage() {
       return Object.freeze({

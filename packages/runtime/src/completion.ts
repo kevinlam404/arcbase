@@ -14,7 +14,7 @@ export type CompletionResult =
   | { readonly success: true; readonly snapshotDigest: string; readonly results: readonly VerificationResult[] }
   | {
       readonly success: false;
-      readonly error: ToolError | "VERIFICATION_REQUIRED" | "WORKTREE_CONFLICT";
+      readonly error: ToolError | "VERIFICATION_REQUIRED";
       readonly results: readonly VerificationResult[];
       readonly blockers: readonly string[];
     };
@@ -55,7 +55,7 @@ export async function completeTask(
   const activity = taskActivity(task);
   const checks = sessionChecks(session);
   const results: VerificationResult[] = [];
-  const blocked = (error: ToolError | "VERIFICATION_REQUIRED" | "WORKTREE_CONFLICT", blockers: string[] = []): CompletionResult =>
+  const blocked = (error: ToolError | "VERIFICATION_REQUIRED", blockers: string[] = []): CompletionResult =>
     ({ success: false, error, results, blockers });
   function checkResults(expected: readonly VerificationCheck[]) {
     const passed = new Map<string, VerificationResult>();
@@ -69,10 +69,14 @@ export async function completeTask(
     for (const check of expected) {
       if (!check.required) continue;
       const result = passed.get(check.id);
-      if (result?.commandId !== check.commandId || result.trigger !== check.trigger ||
-          !isDeepStrictEqual(verifiedCommand(result), sandboxRequest(session, check.commandId))) {
-        blockers.push(check.id);
+      if (result?.commandId === check.commandId && result.trigger === check.trigger) {
+        try {
+          if (isDeepStrictEqual(verifiedCommand(result), sandboxRequest(session, check.commandId))) continue;
+        } catch (error) {
+          if (!(error instanceof ToolRequestError) || error.code !== "POLICY_DENIED") throw error;
+        }
       }
+      blockers.push(check.id);
     }
     if (blockers.length) return blocked("VERIFICATION_REQUIRED", blockers);
   }

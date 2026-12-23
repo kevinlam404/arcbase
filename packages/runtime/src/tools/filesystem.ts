@@ -1,9 +1,10 @@
-import type { BigIntStats } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ToolRequestError, type ToolHandler, type ToolOutput } from "../execution.js";
 import type { HarnessSession } from "../session.js";
+import { bindTool, defineTool, type ToolDefinition } from "../tool-definitions.js";
 import { verifyModification } from "../verification.js";
 import { worktreeChanges, type TaskWorktree } from "../worktree.js";
 import { sameSnapshot, type FileSnapshot } from "./modifications.js";
@@ -46,6 +47,10 @@ export async function createFileTools(
 
   const deniedRead = pathMatcher(config.deniedReadPaths);
 
+  function sameWorkspace(stat: BigIntStats) {
+    return stat.isDirectory() && stat.dev === workspaceStat.dev && stat.ino === workspaceStat.ino;
+  }
+
   function allowed(parent: string, name: string): boolean {
     return validPathPart(name) && !deniedRead(parent + globName(name));
   }
@@ -70,7 +75,7 @@ export async function createFileTools(
     signal.throwIfAborted();
     let path = root;
     let stat = await lstat(root, { bigint: true });
-    if (!stat.isDirectory() || stat.dev !== workspaceStat.dev || stat.ino !== workspaceStat.ino) {
+    if (!sameWorkspace(stat)) {
       throw new Error("Workspace changed.");
     }
 
@@ -172,13 +177,30 @@ export async function createFileTools(
   };
 
   const handlers = new Map<string, ToolHandler>();
-  function register(toolId: string, handler: ToolHandler) {
-    const binding = Object.freeze({ session, toolId });
-    handlers.set(toolId, Object.freeze(Object.assign(handler, { binding })));
+  function register(handler: ToolHandler, definition: ToolDefinition) {
+    const toolId = definition.name;
+    const binding = typeof workspace === "string" ? { session, toolId, workspaceRoot: root } : { session, toolId, worktree: workspace };
+    const prepare: ToolHandler = input => {
+      if (!input || typeof input !== "object" || Array.isArray(input) ||
+          Object.keys(input).some(key => !Object.hasOwn(definition.parameters.properties, key))) {
+        throw new ToolRequestError("INVALID_INPUT");
+      }
+      return handler(input);
+    };
+    handlers.set(toolId, bindTool(prepare, binding, () => {
+      if (!changes?.writable && (toolId === "write" || toolId === "edit")) return undefined;
+      try {
+        if (!sameWorkspace(lstatSync(root, { bigint: true }))) return undefined;
+      } catch {
+        return undefined;
+      }
+      return definition;
+    }));
   }
 
-  register("read", read);
-  register("list", list);
+  const path = { type: "string", minLength: 1, description: "Workspace-relative path using /." };
+  register(read, defineTool("read", "Read a UTF-8 text file.", { path }));
+  register(list, defineTool("list", "List immediate directory entries. Use . for the workspace root.", { path }));
   if (session.readOnly && controls?.search === undefined) return handlers;
   if (!("deniedWritePaths" in config) || !Array.isArray(config.deniedWritePaths) ||
       !("protectedWritePaths" in config) || !Array.isArray(config.protectedWritePaths)) {
@@ -191,8 +213,8 @@ export async function createFileTools(
     const search = createSearchTools(session, controls.search, {
       resolvePath, readText, maxFileSizeBytes, excluded: pathMatcher([...excluded]),
     });
-    register("glob", search.glob);
-    register("grep", search.grep);
+    register(search.glob, search.definition("glob"));
+    register(search.grep, search.definition("grep"));
   }
   if (session.readOnly) return handlers;
 
@@ -263,8 +285,9 @@ export async function createFileTools(
           checkFileLimit(result.changed);
           return `${summary}: +${result.added} -${result.deleted} lines, ${result.bytes} bytes`;
         },
-        async run(signal) {
+        async run(signal, recheckAccess) {
           const original = await loadOriginal(signal);
+          recheckAccess?.();
           if (revision !== changes?.revision) throw new ToolRequestError("FILE_CHANGED");
           if (reviewed && !sameSnapshot(reviewed, original)) throw new ToolRequestError("FILE_CHANGED");
 
@@ -305,7 +328,11 @@ export async function createFileTools(
     };
   }
 
-  register("write", changeHandler("write"));
-  register("edit", changeHandler("edit"));
+  register(changeHandler("write"), defineTool("write", "Create or replace a text file in the task worktree.", {
+    path, content: { type: "string" },
+  }));
+  register(changeHandler("edit"), defineTool("edit", "Replace one unique exact match in a task worktree file.", {
+    path, oldText: { type: "string", minLength: 1 }, newText: { type: "string" },
+  }));
   return handlers;
 }

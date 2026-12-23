@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@arcbase/core";
 import { evaluatePolicy } from "./policy.js";
+import { assembleToolDefinitions } from "./tool-definitions.js";
 import type { HarnessSession } from "./session.js";
 import { taskActivity, type StopReason } from "./task.js";
 import type { SandboxRequest } from "./tools/sandbox.js";
@@ -33,7 +34,12 @@ export interface PreparedCall {
 
 export interface ToolHandler {
   (input: unknown): PreparedCall;
-  readonly binding?: { readonly session: HarnessSession; readonly toolId: string; readonly worktree?: TaskWorktree };
+  readonly binding?: {
+    readonly session: HarnessSession;
+    readonly toolId: string;
+    readonly worktree?: TaskWorktree;
+    readonly workspaceRoot?: string;
+  };
 }
 
 export type RequestApproval = (request: {
@@ -51,6 +57,7 @@ export class ToolRequestError extends Error {
     | "COMMAND_TIMEOUT"
     | "PROCESS_LIMIT"
     | "TOOL_UNAVAILABLE"
+    | "WORKTREE_CONFLICT"
     | "FAILURE_LIMIT"
     | "APPROVAL_REQUIRED"
     | "POLICY_DENIED"
@@ -113,6 +120,22 @@ export function createToolExecutor(
   onDispatch?: CommandDispatch,
   resetFailuresOnSuccess = true,
 ) {
+  let workspace: TaskWorktree | string | undefined;
+
+  function matchesWorkspace() {
+    let selected = workspace;
+    for (const handler of handlers.values()) {
+      const binding = handler.binding;
+      const target = binding?.worktree ?? binding?.workspaceRoot;
+      if (target === undefined) continue;
+      if (selected !== undefined && target !== selected) return false;
+      selected = target;
+    }
+    workspace = selected;
+    return true;
+  }
+  matchesWorkspace();
+
   function executionFailure(error: unknown): ToolResult {
     if (error instanceof ToolRequestError &&
         (error.code === "SANDBOX_CLEANUP_FAILED" || error.code === "COMMAND_TIMEOUT")) {
@@ -128,7 +151,7 @@ export function createToolExecutor(
     return { success: false, error: "EXECUTION_FAILED" };
   }
 
-  return async function executeTool(toolId: string, input: unknown): Promise<ToolResult> {
+  async function executeTool(toolId: string, input: unknown): Promise<ToolResult> {
     const activity = taskActivity(session.task);
     if (activity.completion && activity.completion !== handlers) return { success: false, error: "TASK_BUSY" };
     activity.active++;
@@ -137,7 +160,11 @@ export function createToolExecutor(
     } finally {
       activity.active--;
     }
-  };
+  }
+
+  return Object.assign(executeTool, {
+    assembleToolDefinitions: () => assembleToolDefinitions(session, handlers, typeof requestApproval === "function", matchesWorkspace),
+  });
 
   async function execute(
     toolId: string,
@@ -146,6 +173,7 @@ export function createToolExecutor(
     const { usage, task } = session;
     const stopped = task.stopReason();
     if (stopped) return { success: false, error: stopped };
+    if (!matchesWorkspace()) return { success: false, error: "WORKTREE_CONFLICT" };
 
     const limits = session.harness.guardrails.resources;
 
@@ -187,6 +215,7 @@ export function createToolExecutor(
     }
 
     function recheck(): ToolRequestError["code"] | undefined {
+      if (!matchesWorkspace()) return "WORKTREE_CONFLICT";
       if (handlers.get(toolId) !== prepare) return "TOOL_UNAVAILABLE";
       const current = evaluatePolicy(session, toolId, actions);
       if (current === "deny") return "POLICY_DENIED";

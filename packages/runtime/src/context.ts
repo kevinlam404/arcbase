@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { ContextSource, LoadedHarness } from "@arcbase/core";
-import { fitSearchResult, injectContext, injectedBatch, isToolError, taskTextError, type DynamicContextInput } from "./injection.js";
+import { createHistoryPruner, historyOrder, type PruningReason } from "./history.js";
+import { fitSearchResult, historyEntry, injectContext, injectedBatch, isToolError, taskTextError, type DynamicContextInput } from "./injection.js";
 import type { SystemInstructionResult } from "./prompt.js";
 import { createRetrieval, isRequestedPart, type ContextDocument } from "./retrieval.js";
 import { toolPartReceipt } from "./tool-definitions.js";
@@ -49,7 +50,8 @@ type BudgetFailure = { readonly success: false; readonly error: BudgetError; rea
 interface ContextPlan {
   readonly success: true;
   readonly parts: readonly CountedPart[];
-  readonly omitted: readonly { readonly sourceId: string; readonly index: number; readonly reason: Limit }[];
+  readonly omitted: readonly { readonly sourceId: string; readonly index: number; readonly reason: Limit | PruningReason }[];
+  readonly prunedTokens: number;
   readonly inputTokens: number;
   readonly maxOutputTokens: number;
   readonly remainingContextTokens: number;
@@ -88,6 +90,8 @@ export function createContextBudget(
   const preserveErrors = toolOutput.preserveErrors;
   const threshold = compaction.enabled ? compaction.threshold : Infinity;
   const sources = new Map(harness.context.sources.map(source => [source.id, { ...source }]));
+  const preservedSources = new Set(compaction.enabled ? compaction.preserveSources : []);
+  const planHistory = createHistoryPruner(compaction, preserveErrors, sources, preservedSources);
   const integrity = { ...harness.context.integrity };
   const toolSources = [...sources.values()].filter(source => source.layer === "tools" && source.required);
   const toolSource = toolSources.length === 1 ? Object.freeze(toolSources[0]!) : undefined;
@@ -129,15 +133,16 @@ export function createContextBudget(
 
   function selectContext(parts: readonly ContextPart[], framingTokens: number): ContextPlan | BudgetFailure {
     if (!Array.isArray(parts) || !validCount(framingTokens)) return { success: false, error: "INVALID_CONTEXT" };
+    parts = [...parts];
     const capacity = inputCapacity();
     if (!capacity.success) return capacity;
     const { output, window, available, exhausted } = capacity;
     if (framingTokens > available) return { success: false, error: exhausted };
 
-    const required = new Map<ContextSource, number[]>();
-    const requested = new Map<ContextSource, number[]>();
-    const optional = new Map<ContextSource, number[]>();
     const measured: CountedPart[] = [];
+    const historyTokens = new Map<ContextSource, number>();
+    let total = framingTokens;
+    let historyPressure = false;
     let systemPart: ContextPart | undefined;
     let toolReceipt: ReturnType<typeof toolPartReceipt>;
     let batch: readonly ContextPart[] | undefined;
@@ -185,12 +190,13 @@ export function createContextBudget(
           return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
         }
       }
-      const groups = source.required || (preserveErrors && isToolError(part))
-        ? required : isRequestedPart(part) ? requested : optional;
-      const indices = groups.get(source) ?? [];
-      indices.push(index);
-      groups.set(source, indices);
       measured[index] = Object.freeze({ sourceId, text, kind, tokens });
+      total += tokens;
+      if (source.layer === "history") {
+        const used = (historyTokens.get(source) ?? 0) + tokens;
+        historyTokens.set(source, used);
+        if (used / source.maxTokens >= threshold) historyPressure = true;
+      }
     }
 
     if (batch && position !== batch.length) return { success: false, error: "INVALID_CONTEXT" };
@@ -200,18 +206,44 @@ export function createContextBudget(
     if (!systemPart) return { success: false, error: "MISSING_SOURCE", sourceId: system.data.sourceId };
     if (systemPart !== system.data) return { success: false, error: "INVALID_SYSTEM_SOURCE" };
     measured[0] = Object.freeze({ ...system.data, tokens: system.tokens });
-    required.set(sources.get(system.data.sourceId)!, [0]);
+    total += system.tokens;
+    const pressure = historyPressure || total / window >= threshold || total > available;
+    const { protectedIndices, candidates, outputGroups } = planHistory(historyTokens.size && pressure ? parts : []);
+    const required = new Map<ContextSource, number[]>();
+    const requested = new Map<ContextSource, number[]>();
+    const preserved = new Map<ContextSource, number[]>();
+    const recent = new Map<ContextSource, number[]>();
+    const optional = new Map<ContextSource, number[]>();
+    const older = new Map<ContextSource, number[]>();
+    for (let index = 0; index < measured.length; index++) {
+      const part = parts[index]!;
+      const source = sources.get(measured[index]!.sourceId)!;
+      let group = optional;
+      if (source.required || (preserveErrors && isToolError(part))) group = required;
+      else if (isRequestedPart(part)) group = requested;
+      else if (preservedSources.has(source.id)) group = preserved;
+      else if (protectedIndices.has(index)) group = recent;
+      else if (candidates.has(index)) group = older;
+      const indices = group.get(source) ?? [];
+      indices.push(index);
+      group.set(source, indices);
+    }
 
     let input = framingTokens;
-    const skipped = new Map<number, Limit>();
+    let prunedTokens = 0;
+    const skipped = new Map<number, Limit | PruningReason>();
     const budgets = new Map<ContextSource, number>();
-    for (const groups of [required, requested, optional]) {
+    for (const groups of [required, requested, preserved, recent, optional, older]) {
       for (const source of priority) {
         const indices = groups.get(source);
         if (!indices) {
           if (groups === required && source.required) return { success: false, error: "MISSING_SOURCE", sourceId: source.id };
           continue;
         }
+        if (groups === recent || (groups === preserved && source.layer === "history")) {
+          indices.sort((a, b) => historyEntry(parts[b]!)!.turn - historyEntry(parts[a]!)!.turn);
+        }
+        if (groups === older) indices.sort((a, b) => historyOrder(candidates, a, b));
         let remaining = budgets.get(source) ?? source.maxTokens;
         for (const index of indices) {
           const part = measured[index]!;
@@ -229,6 +261,18 @@ export function createContextBudget(
               return { success: false, error: "TOKEN_COUNT_FAILED", sourceId: source.id };
             }
           }
+          const pruning = candidates.get(index);
+          const outputGroup = outputGroups.get(index);
+          const canPrune = pruning !== "DUPLICATE_TOOL_RESULT" || outputGroup?.retained;
+          if (pruning && canPrune && tokens <= toolLimit) {
+            const windowPressure = (input + tokens) / window >= threshold || tokens > available - input;
+            const sourcePressure = (source.maxTokens - remaining + tokens) / source.maxTokens >= threshold;
+            if (windowPressure || sourcePressure) {
+              skipped.set(index, pruning);
+              prunedTokens += part.tokens;
+              continue;
+            }
+          }
           let reason: Limit | undefined;
           if (kind === "tool-result" && tokens > toolLimit) reason = "TOOL_OUTPUT_LIMIT";
           else if (tokens > remaining) reason = "SOURCE_LIMIT";
@@ -237,6 +281,7 @@ export function createContextBudget(
             if (groups === required) return { success: false, error: reason, sourceId: source.id };
             skipped.set(index, reason);
           } else {
+            if (outputGroup && measured[index] === part) outputGroup.retained = true;
             remaining -= tokens;
             input += tokens;
           }
@@ -247,8 +292,9 @@ export function createContextBudget(
     return Object.freeze({
       success: true,
       framingTokens,
+      prunedTokens,
       parts: Object.freeze(measured.filter((_, index) => !skipped.has(index))),
-      omitted: Object.freeze([...skipped].map(([index, reason]) =>
+      omitted: Object.freeze([...skipped].sort(([a], [b]) => a - b).map(([index, reason]) =>
         Object.freeze({ sourceId: measured[index]!.sourceId, index, reason }))),
       inputTokens: input,
       maxOutputTokens: output,

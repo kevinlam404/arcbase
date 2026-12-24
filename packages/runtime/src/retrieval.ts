@@ -22,8 +22,15 @@ export interface RetrievalInput {
   readonly limit?: number;
 }
 
-function terms(text: string) {
+export function terms(text: string) {
   return new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+}
+
+export function matchingTerms(words: ReadonlySet<string>, tokens: ReadonlySet<string>) {
+  const [shorter, longer] = words.size < tokens.size ? [words, tokens] : [tokens, words];
+  let matches = 0;
+  for (const word of shorter) if (longer.has(word)) matches++;
+  return matches;
 }
 
 type Match = {
@@ -102,9 +109,7 @@ export function createRetrieval(
     const ranked = [];
     for (const { source, document, words } of index.values()) {
       if (source.loading === "on-demand" && mode === "initial") continue;
-      let matches = 0;
-      const [shorter, longer] = words.size < tokens.size ? [words, tokens] : [tokens, words];
-      for (const word of shorter) if (longer.has(word)) matches++;
+      const matches = matchingTerms(words, tokens);
       const exact = mode !== "initial" && document.origin.toLowerCase() === target;
       if (!exact && !matches && (searchOnly || source.loading === "on-demand" ||
           (source.loading === "relevant" && source.retrieval !== "recency"))) continue;

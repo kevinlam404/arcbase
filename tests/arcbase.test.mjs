@@ -73,7 +73,25 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   assert.equal((await run("bash", { command: "git.push" })).error, "POLICY_DENIED");
   assert.equal((await run("bash", { command: "git.status" })).data.stdout, "");
   assert.equal((await run("edit", { path: "demo.ts", oldText: "original", newText: "updated" })).data.applied, true);
-  assert.equal((await run("write", { path: "new.ts", content: "added" })).data.applied, true);
+  const content = "export const sample = '" + " word".repeat(350) + "';";
+  assert.equal((await run("write", { path: "new.ts", content })).data.applied, true);
+  const history = [];
+  for (let i = 0; i < 6; i++) {
+    const result = await run("read", { path: "new.ts" });
+    assert.equal(result.data, content);
+    history.push({ role: "tool", sourceId: "recent-tool-results", callId: String(i), result });
+  }
+  const batch = await session.context.retrieve({ task: "Check the new export", history });
+  assert.equal(batch.success, true);
+  const plan = session.context.reserve([
+    session.assembleSystemInstructions().data, run.assembleToolDefinitions().data, ...batch.parts,
+  ]);
+  assert.equal(plan.success, true);
+  assert.deepEqual(plan.omitted.map(item => item.reason), ["DUPLICATE_TOOL_RESULT"]);
+  assert.equal(plan.prunedTokens, session.context.countTokens(batch.parts[0].text));
+  assert.equal(JSON.parse(plan.parts[2].text).callId, "1");
+  assert.equal((await completeTask(session, tree, sandbox, approve)).error, "TASK_BUSY");
+  plan.settle({ inputTokens: plan.inputTokens, outputTokens: 1 });
   const blocked = await completeTask(session, tree, sandbox, approve);
   assert.deepEqual(blocked.blockers, ["tests"]);
   failTests = false;

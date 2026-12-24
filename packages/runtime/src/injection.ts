@@ -38,11 +38,20 @@ const results = new WeakMap<ToolResult, {
 const batches = new WeakMap<ContextPart, {
   task: Task; workspace: ToolWorkspace | undefined; parts: readonly ContextPart[];
 }>();
-const toolErrors = new WeakSet<ContextPart>();
-const searchResults = new WeakSet<ContextPart>();
+const historyParts = new WeakMap<ContextPart, {
+  turn: number;
+  toolId?: string;
+  snapshot?: string;
+  failed?: boolean;
+}>();
+
+export function historyEntry(part: ContextPart) {
+  return historyParts.get(part);
+}
 
 export function fitSearchResult(part: ContextPart, limit: number, countTokens: (text: string) => number) {
-  if (!searchResults.has(part) || limit <= 0) return;
+  const entry = historyParts.get(part);
+  if (entry?.toolId !== "context_search" || entry.failed || limit <= 0) return;
   const message = JSON.parse(part.text);
   const matches = message.result.data;
   if (!Array.isArray(matches) || matches.length > 32) return;
@@ -64,7 +73,7 @@ export function fitSearchResult(part: ContextPart, limit: number, countTokens: (
 }
 
 export function isToolError(part: ContextPart) {
-  return toolErrors.has(part);
+  return historyParts.get(part)?.failed === true;
 }
 
 export function injectedBatch(part: ContextPart) {
@@ -142,6 +151,9 @@ export function injectContext(
     parts.push({ sourceId, text: encoded });
   }
 
+  let turn = 0;
+  let previousRole: HistoryEntry["role"] | undefined;
+  let assistantTurn = false;
   for (const entry of history) {
     if (!entry) return { success: false, error: "INVALID_CONTEXT" };
     const { sourceId, role } = entry;
@@ -149,6 +161,16 @@ export function injectContext(
     const source = sources.get(sourceId);
     if (!source) return { success: false, error: "UNKNOWN_SOURCE", sourceId };
     if (source.layer !== "history") return { success: false, error: "INVALID_CONTEXT", sourceId };
+    if (role === "user") {
+      turn++;
+      assistantTurn = false;
+    } else if (role === "assistant") {
+      if (previousRole !== "user") turn++;
+      assistantTurn = true;
+    } else if (!assistantTurn && previousRole !== "user") {
+      turn++;
+    }
+    previousRole = role;
     if (role === "tool") {
       const { callId, result } = entry;
       const recorded = results.get(result);
@@ -162,15 +184,16 @@ export function injectContext(
       const text = encode({ role, callId, toolId: recorded.toolId, result: JSON.parse(recorded.snapshot) });
       if (!text) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
       const part: ContextPart = { sourceId, text, kind: "tool-result" };
-      if (recorded.failed) toolErrors.add(part);
-      else if (recorded.toolId === "context_search") searchResults.add(part);
+      historyParts.set(part, { turn, toolId: recorded.toolId, snapshot: recorded.snapshot, failed: recorded.failed });
       parts.push(part);
     } else if (role === "user" || role === "assistant") {
       const { text } = entry;
       if (!hasText(text)) return { success: false, error: "INVALID_CONTEXT", sourceId };
       const encoded = encode({ role, text });
       if (!encoded) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
-      parts.push({ sourceId, text: encoded });
+      const part = { sourceId, text: encoded };
+      historyParts.set(part, { turn });
+      parts.push(part);
     } else {
       return { success: false, error: "INVALID_CONTEXT", sourceId };
     }

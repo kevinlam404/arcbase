@@ -54,6 +54,7 @@ export function createRetrieval(
   countTokens: (text: string) => number,
   maxToolOutputBytes: number,
   capacity: (parts: readonly ContextPart[]) => RetrievalFailure | { success: true; available: number },
+  loadMemory?: () => readonly ContextPart[],
 ) {
   const index = new Map<string, { source: ContextSource; document: ContextDocument; words: Set<string> }>();
   function buildIndex() {
@@ -167,7 +168,7 @@ export function createRetrieval(
   async function retrieve(input: RetrievalInput): Promise<DynamicContextResult> {
     if (!input) return { success: false, error: "INVALID_CONTEXT" };
     const { task: prompt, history = [], query, limit = 8 } = input;
-    const initial = injectContext(task, sources, integrity, { task: prompt, history });
+    const initial = injectContext(task, sources, integrity, { task: prompt, history }, loadMemory);
     if (!initial.success) return initial;
     const selection = query === undefined
       ? await select(prompt, limit, "initial", initial.parts)

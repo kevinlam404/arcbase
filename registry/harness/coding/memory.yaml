@@ -30,6 +30,13 @@ scopes:
     writeMode: disabled
 
 retrieval:
+  - contextSourceId: session-memory
+    scope: session
+    maxResults: 6
+    loadIndexAtSessionStart: true
+    loadDetailsOnDemand: true
+    excludeExpired: true
+    deduplicate: true
   - contextSourceId: project-memory
     scope: project
     maxResults: 10

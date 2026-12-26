@@ -27,7 +27,7 @@ export type DynamicContextResult =
       readonly error: StopReason | "INVALID_CONTEXT" | "UNKNOWN_SOURCE" | "INVALID_TASK_SOURCE" |
         "INVALID_TOOL_RESULT" | "CONTEXT_CONFLICT" | "SENSITIVE_CONTEXT" | "RETRIEVAL_FAILED" |
         "TOKEN_COUNT_FAILED" | "SOURCE_LIMIT" | "TASK_BUSY" | "INVALID_SYSTEM_SOURCE" |
-        "INPUT_LIMIT" | "OUTPUT_LIMIT" | "CONTEXT_LIMIT";
+        "INPUT_LIMIT" | "OUTPUT_LIMIT" | "CONTEXT_LIMIT" | "MEMORY_UNAVAILABLE";
       readonly sourceId?: string;
     };
 
@@ -105,6 +105,7 @@ export function injectContext(
   sources: ReadonlyMap<string, ContextSource>,
   integrity: ContextIntegrityPolicy,
   input: DynamicContextInput,
+  loadMemory?: () => readonly ContextPart[],
 ): DynamicContextResult {
   const stopped = task.stopReason();
   if (stopped) return { success: false, error: stopped };
@@ -210,6 +211,13 @@ export function injectContext(
     }
   }
 
+  if (loadMemory) {
+    try {
+      parts.push(...loadMemory());
+    } catch {
+      return { success: false, error: "MEMORY_UNAVAILABLE" };
+    }
+  }
   parts.push({ sourceId: tasks[0]!.id, text: taskText });
   const interrupted = task.stopReason();
   if (interrupted) return { success: false, error: interrupted };

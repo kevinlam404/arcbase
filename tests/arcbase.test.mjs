@@ -27,6 +27,9 @@ test("the built validator ships schemas and validates the discovered coding harn
 
 test("required Git inspection uses the approved worktree snapshot and never dispatches shell Git", async t => {
   const root = await mkdtemp(join(tmpdir(), "arcbase-test-"));
+  const memoryRoot = await mkdtemp(join(tmpdir(), "arcbase-worktree-memory-"));
+  t.after(() => rm(memoryRoot, { recursive: true, force: true }));
+  const sessionMemory = { databasePath: join(memoryRoot, "session.sqlite"), sessionId: "verify-export" };
   let tree;
   const approve = async () => true;
   t.after(async () => {
@@ -43,10 +46,12 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   git("add", "demo.ts");
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
 
-  const session = createSession(harness, "implement", {
+  const support = {
     capabilities: new Set([...harness.manifest.requires.capabilities, "prompt-caching"]),
     isReadOnlyTool: () => false,
-  }).data;
+    sessionMemory,
+  };
+  const session = createSession(harness, "implement", support).data;
   const modelCache = new Map();
   function settleModelTurn(plan) {
     const { key, partCount, estimatedTokens } = plan.promptCache;
@@ -148,6 +153,19 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   assert.equal(settleModelTurn(ordered), plan.promptCache.estimatedTokens);
   assert.equal(session.context.usage.cachedInputTokens, 2 * plan.promptCache.estimatedTokens);
   assert.equal(session.context.usage.inputTokens, plan.inputTokens + compacted.inputTokens + ordered.inputTokens);
+  const objective = ordered.summaries[0].candidates.find(candidate => candidate.slot === "objective");
+  session.memory.save([objective], { verify: candidate => candidate.content === "Objective: inspect the export." });
+  const resumed = createSession(harness, "implement", support).data;
+  const recalled = await resumed.context.retrieve({ task: "Continue verifying the export" });
+  assert.equal(recalled.success, true);
+  const nextPrompt = resumed.context.reserve([
+    resumed.assembleSystemInstructions().data, createToolExecutor(resumed, new Map()).assembleToolDefinitions().data, ...recalled.parts,
+  ]);
+  assert.equal(nextPrompt.success, true);
+  const recalledSlot = nextPrompt.parts.find(part => part.sourceId === "session-memory");
+  assert.equal(JSON.parse(recalledSlot.text).text, objective.content);
+  assert.equal(nextPrompt.promptCache.partCount, 2);
+  nextPrompt.release();
 
   const blocked = await completeTask(session, tree, sandbox, approve);
   assert.deepEqual(blocked.blockers, ["tests"]);

@@ -6,6 +6,7 @@ import { fitSearchResult, historyEntry, injectContext, injectedBatch, isToolErro
 import { createPromptCachePrefix, type PromptCachePrefix } from "./prompt-cache.js";
 import type { SystemInstructionResult } from "./prompt.js";
 import { createRetrieval, isRequestedPart, type ContextDocument } from "./retrieval.js";
+import type { createSessionMemory } from "./session-memory.js";
 import { toolPartReceipt } from "./tool-definitions.js";
 import { taskActivity, type createTask, type StopReason } from "./task.js";
 
@@ -95,6 +96,7 @@ export function createContextBudget(
   encoding: TokenEncoding = "o200k_base",
   catalog: readonly ContextDocument[] = [],
   enablePromptCaching = false,
+  memory?: ReturnType<typeof createSessionMemory>,
 ) {
   const counter = customCounter ?? encodingCounter(encoding);
   function countTokens(text: string) {
@@ -165,6 +167,7 @@ export function createContextBudget(
     if (framingTokens > available) return { success: false, error: exhausted };
 
     const measured: CountedPart[] = [];
+    const memoryReferences = new Map<number, { text: string; tokens: number }>();
     const historyTokens = new Map<ContextSource, number>();
     let total = framingTokens;
     let historyPressure = false;
@@ -211,6 +214,11 @@ export function createContextBudget(
         position++;
         try {
           tokens = countTokens(text);
+          const reference = source.layer === "memory" ? memory?.referenceFor(part) : undefined;
+          if (reference !== undefined) {
+            const referenceTokens = reference === text ? tokens : countTokens(reference);
+            memoryReferences.set(index, referenceTokens < tokens ? { text: reference, tokens: referenceTokens } : { text, tokens });
+          }
         } catch {
           return { success: false, error: "TOKEN_COUNT_FAILED", sourceId };
         }
@@ -271,6 +279,9 @@ export function createContextBudget(
         }
         if (groups === older) indices.sort((a, b) => historyOrder(candidates, a, b));
         let remaining = budgets.get(source) ?? source.maxTokens;
+        let laterMemoryTokens = source.layer === "memory"
+          ? indices.reduce((total, index) => total + (memoryReferences.get(index)?.tokens ?? 0), 0)
+          : 0;
         for (const index of indices) {
           const part = measured[index]!;
           const { kind } = part;
@@ -285,6 +296,16 @@ export function createContextBudget(
               }
             } catch {
               return { success: false, error: "TOKEN_COUNT_FAILED", sourceId: source.id };
+            }
+          }
+          const reference = memoryReferences.get(index);
+          if (reference) {
+            laterMemoryTokens -= reference.tokens;
+            const memoryBudget = Math.min(remaining, available - input);
+            const detailBudget = Math.max(reference.tokens, memoryBudget - laterMemoryTokens);
+            if (tokens > detailBudget && reference.tokens <= memoryBudget) {
+              measured[index] = Object.freeze({ ...part, ...reference });
+              tokens = reference.tokens;
             }
           }
           const pruning = candidates.get(index);
@@ -411,6 +432,7 @@ export function createContextBudget(
           cachedInput += cachedInputTokens;
           cacheReportedInput += inputTokens;
         }
+        memory?.record(plan.summaries);
       },
     });
   }
@@ -449,8 +471,10 @@ export function createContextBudget(
     countTokens,
     maxToolOutputTokens: toolLimit,
     toolSource,
-    ...createRetrieval(task, sources, integrity, catalog, countTokens, harness.guardrails.resources.maxToolOutputBytes, retrievalCapacity),
-    inject: (input: DynamicContextInput) => injectContext(task, sources, integrity, input),
+    ...createRetrieval(
+      task, sources, integrity, catalog, countTokens, harness.guardrails.resources.maxToolOutputBytes, retrievalCapacity, memory?.contextParts,
+    ),
+    inject: (input: DynamicContextInput) => injectContext(task, sources, integrity, input, memory?.contextParts),
     canCompact,
     requestCompaction() {
       if (!canCompact || task.stopReason() || pending || activity.completion) return false;

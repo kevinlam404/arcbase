@@ -89,6 +89,15 @@ sources:
     loading: relevant
     disclosure: summary
 
+  - id: session-memory
+    layer: memory
+    priority: 82
+    maxTokens: 600
+    required: false
+    retrieval: recency
+    loading: eager
+    disclosure: summary
+
   - id: project-memory
     layer: memory
     priority: 80

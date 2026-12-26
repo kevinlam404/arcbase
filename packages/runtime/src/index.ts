@@ -4,6 +4,7 @@ export {
   type RuntimeSupport,
   type SessionError,
 } from "./session.js";
+export type { MemoryConflictResolution, MemoryWriteReview, SessionMemory, SessionMemoryEntry, SessionMemoryOptions } from "./session-memory.js";
 export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
 export type { PromptCachePrefix } from "./prompt-cache.js";

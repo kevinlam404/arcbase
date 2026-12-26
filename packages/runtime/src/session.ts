@@ -6,11 +6,13 @@ import { createTask } from "./task.js";
 import type { ContextDocument } from "./retrieval.js";
 import { createContextBudget, type TokenCounter, type TokenEncoding } from "./context.js";
 import { createInstructionAssembler, type SystemInstructionResult } from "./prompt.js";
+import { createSessionMemory, validSessionMemoryOptions, type SessionMemory, type SessionMemoryOptions } from "./session-memory.js";
 
 const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
 
 export interface RuntimeSupport {
   readonly contextCatalog?: readonly ContextDocument[];
+  readonly sessionMemory?: SessionMemoryOptions;
   readonly countTokens?: TokenCounter;
   readonly tokenEncoding?: TokenEncoding;
   readonly capabilities: ReadonlySet<string>;
@@ -18,7 +20,8 @@ export interface RuntimeSupport {
 }
 
 export interface SessionError {
-  readonly code: "UNKNOWN_MODE" | "INCOMPATIBLE_RUNTIME" | "MISSING_CAPABILITY" | "UNSAFE_TOOL" | "INVALID_TOKENIZER";
+  readonly code: "UNKNOWN_MODE" | "INCOMPATIBLE_RUNTIME" | "MISSING_CAPABILITY" | "UNSAFE_TOOL" | "INVALID_TOKENIZER" |
+    "INVALID_SESSION_MEMORY";
   readonly message: string;
 }
 
@@ -29,6 +32,7 @@ export interface HarnessSession {
   readonly tools: readonly HarnessTool[];
   readonly task: ReturnType<typeof createTask>;
   readonly context: ReturnType<typeof createContextBudget>;
+  readonly memory?: SessionMemory;
   readonly assembleSystemInstructions: () => SystemInstructionResult;
   readonly usage: {
     toolCalls: number;
@@ -112,6 +116,11 @@ export function createSession(
       (tokenEncoding !== undefined && (countTokens || !["o200k_base", "cl100k_base"].includes(tokenEncoding)))) {
     return { success: false, error: { code: "INVALID_TOKENIZER", message: "Choose one supported encoding or a custom token counter." } };
   }
+  const memoryOptions = support?.sessionMemory;
+  if (memoryOptions !== undefined && !validSessionMemoryOptions(memoryOptions)) {
+    return { success: false, error: { code: "INVALID_SESSION_MEMORY", message: "Provide an absolute database path and a valid session ID." } };
+  }
+  const memory = memoryOptions === undefined ? undefined : createSessionMemory(harness, memoryOptions);
   const task = createTask(harness.guardrails.resources.taskTimeoutMs);
   const promptCaching = support?.capabilities.has("prompt-caching") &&
     (requires.capabilities.includes("prompt-caching") || requires.optionalCapabilities.includes("prompt-caching"));
@@ -124,8 +133,9 @@ export function createSession(
     tools,
     task,
     context: createContextBudget(
-      harness, task, assembleSystemInstructions, countTokens, tokenEncoding, support?.contextCatalog, promptCaching,
+      harness, task, assembleSystemInstructions, countTokens, tokenEncoding, support?.contextCatalog, promptCaching, memory,
     ),
+    ...(memory && { memory: memory.api }),
     assembleSystemInstructions,
     usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };

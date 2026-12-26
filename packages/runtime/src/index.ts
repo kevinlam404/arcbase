@@ -7,7 +7,9 @@ export {
 export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
 export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
-export type { ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
+export type { CompactionOptions, ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
+export type { HistorySummary, HistorySummarizer, MemoryCandidate, SummaryExcerpt, SummarySlot } from "./compaction.js";
+export { createContextCompactTool } from "./tools/context-compact.js";
 export type { ContextReference, DynamicContextInput, DynamicContextResult, HistoryEntry } from "./injection.js";
 export type { ContextDocument, RetrievalInput } from "./retrieval.js";
 export { createContextSearchTool } from "./tools/context-search.js";

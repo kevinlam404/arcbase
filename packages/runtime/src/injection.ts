@@ -11,7 +11,7 @@ export interface ContextReference {
 }
 
 export type HistoryEntry =
-  | { readonly sourceId: string; readonly role: "user" | "assistant"; readonly text: string }
+  | { readonly sourceId: string; readonly role: "user" | "assistant"; readonly text: string; readonly messageId?: string }
   | { readonly sourceId: string; readonly role: "tool"; readonly callId: string; readonly result: ToolResult };
 
 export interface DynamicContextInput {
@@ -40,6 +40,7 @@ const batches = new WeakMap<ContextPart, {
 }>();
 const historyParts = new WeakMap<ContextPart, {
   turn: number;
+  messageId?: string;
   toolId?: string;
   snapshot?: string;
   failed?: boolean;
@@ -152,6 +153,7 @@ export function injectContext(
   }
 
   let turn = 0;
+  const messageIds = new Set<string>();
   let previousRole: HistoryEntry["role"] | undefined;
   let assistantTurn = false;
   for (const entry of history) {
@@ -187,12 +189,21 @@ export function injectContext(
       historyParts.set(part, { turn, toolId: recorded.toolId, snapshot: recorded.snapshot, failed: recorded.failed });
       parts.push(part);
     } else if (role === "user" || role === "assistant") {
-      const { text } = entry;
+      const { text, messageId } = entry;
       if (!hasText(text)) return { success: false, error: "INVALID_CONTEXT", sourceId };
+      if (messageId !== undefined) {
+        if (!hasText(messageId) || messageIds.has(messageId)) {
+          return { success: false, error: "INVALID_CONTEXT", sourceId };
+        }
+        if (taskTextError(messageId, integrity.filterSensitiveData)) {
+          return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
+        }
+        messageIds.add(messageId);
+      }
       const encoded = encode({ role, text });
       if (!encoded) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
       const part = { sourceId, text: encoded };
-      historyParts.set(part, { turn });
+      historyParts.set(part, messageId === undefined ? { turn } : { turn, messageId });
       parts.push(part);
     } else {
       return { success: false, error: "INVALID_CONTEXT", sourceId };

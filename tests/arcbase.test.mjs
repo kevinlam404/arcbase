@@ -92,6 +92,50 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   assert.equal(JSON.parse(plan.parts[2].text).callId, "1");
   assert.equal((await completeTask(session, tree, sandbox, approve)).error, "TASK_BUSY");
   plan.settle({ inputTokens: plan.inputTokens, outputTokens: 1 });
+  const expanded = await session.context.retrieve({
+    task: "Check the new export",
+    history: [
+      { role: "user", sourceId: "session-history", text: "Objective: validate the export.\n" + " detail".repeat(2100) },
+      ...history,
+    ],
+  });
+  assert.equal(expanded.success, true);
+  const compacted = session.context.reserve([
+    session.assembleSystemInstructions().data, run.assembleToolDefinitions().data, ...expanded.parts,
+  ]);
+  assert.equal(compacted.success, true);
+  assert.equal(compacted.summaries[0].candidates[0].content, "Objective: validate the export.");
+  assert.ok(compacted.compactedTokens > 2000);
+  assert.equal(compacted.prunedTokens, plan.prunedTokens);
+  assert.equal((await completeTask(session, tree, sandbox, approve)).error, "TASK_BUSY");
+  compacted.settle({ inputTokens: compacted.inputTokens, outputTokens: 1 });
+
+  const narrative = [
+    {
+      role: "user", sourceId: "session-history", messageId: "check-export",
+      text: "Objective: inspect the export.\n" + " detail".repeat(1250),
+    },
+    history[0],
+    {
+      role: "assistant", sourceId: "session-history", messageId: "export-checked",
+      text: "Completed: found the export.\n" + " detail".repeat(900),
+    },
+    ...Array.from({ length: 4 }, (_, i) => ({ role: "user", sourceId: "session-history", text: "Follow-up " + i })),
+  ];
+  const withNarrative = await session.context.retrieve({ task: "Check the new export", history: narrative });
+  assert.equal(withNarrative.success, true);
+  const ordered = session.context.reserve([
+    session.assembleSystemInstructions().data, run.assembleToolDefinitions().data, ...withNarrative.parts,
+  ]);
+  assert.equal(ordered.success, true);
+  assert.deepEqual(ordered.summaries.map(summary => summary.indices), [[2], [4]]);
+  assert.equal(ordered.parts[3].kind, "tool-result");
+  assert.equal(JSON.parse(ordered.parts[3].text).callId, history[0].callId);
+  const [completedCheck] = ordered.summaries[1].candidates;
+  assert.equal(completedCheck.slot, "completed");
+  assert.equal(completedCheck.verified, false);
+  ordered.settle({ inputTokens: ordered.inputTokens, outputTokens: 1 });
+
   const blocked = await completeTask(session, tree, sandbox, approve);
   assert.deepEqual(blocked.blockers, ["tests"]);
   failTests = false;

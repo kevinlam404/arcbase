@@ -36,15 +36,15 @@ export function createHistoryPruner(
   const clearResults = strategies.has("clear-tool-results");
   const recentTurns = policy.preserveRecentTurns;
 
-  return function planHistory(parts: readonly ContextPart[]) {
+  return function planHistory(parts: readonly ContextPart[], prune: boolean) {
     const protectedIndices = new Set<number>();
     const candidates = new Map<number, PruningReason>();
     const outputGroups = new Map<number, OutputGroup>();
     const plan = { protectedIndices, candidates, outputGroups };
-    if (!deduplicate && !pruneIrrelevant && !clearResults) return plan;
+    if (!strategies.size) return plan;
 
     const seen = new Map<string, Map<string, OutputGroup>>();
-    const query = pruneIrrelevant ? terms(parts.at(-1)?.text ?? "") : new Set<string>();
+    const query = prune && pruneIrrelevant ? terms(parts.at(-1)?.text ?? "") : new Set<string>();
     let latestTurn = 0;
     for (let index = parts.length - 1; index >= 0; index--) {
       const part = parts[index]!;
@@ -52,9 +52,9 @@ export function createHistoryPruner(
       if (!entry) continue;
       if (!latestTurn) latestTurn = entry.turn;
       const source = sources.get(part.sourceId)!;
-      if (preserved.has(source.id)) continue;
       const protectedTurn = latestTurn - entry.turn < recentTurns;
       if (protectedTurn) protectedIndices.add(index);
+      if (!prune || preserved.has(source.id)) continue;
       if (!entry.toolId || !entry.snapshot || source.required || (preserveErrors && entry.failed)) continue;
 
       let duplicate = false;

@@ -53,6 +53,7 @@ for (const mode of ["analyze", "review", "implement"]) {
     const plan = reserve(history, overhead, "pagination", references);
     assert.equal(JSON.parse(plan.parts[2].text).origin, "AGENTS.md");
     assert.deepEqual(plan.omitted, [{ sourceId, index: 3, reason: "CONTEXT_LIMIT" }]);
+    assert.equal(plan.needsCompaction, true);
     plan.release();
   });
 

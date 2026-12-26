@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import type { ContextSource, LoadedHarness } from "@arcbase/core";
+import { prepareCompaction, type HistorySummarizer, type HistorySummary, type SummaryExcerpt } from "./compaction.js";
 import { createHistoryPruner, historyOrder, type PruningReason } from "./history.js";
 import { fitSearchResult, historyEntry, injectContext, injectedBatch, isToolError, taskTextError, type DynamicContextInput } from "./injection.js";
 import type { SystemInstructionResult } from "./prompt.js";
@@ -39,7 +40,8 @@ function encodingCounter(encoding: TokenEncoding): TokenCounter {
 type Limit = "SOURCE_LIMIT" | "TOOL_OUTPUT_LIMIT" | "CONTEXT_LIMIT" | "INPUT_LIMIT";
 type BudgetError = Limit | StopReason | "TASK_BUSY" | "OUTPUT_LIMIT" | "UNKNOWN_SOURCE" |
   "MISSING_SOURCE" | "INVALID_CONTEXT" | "INVALID_SYSTEM_SOURCE" | "INVALID_TOOL_SOURCE" |
-  "SENSITIVE_CONTEXT" | "TOKEN_COUNT_FAILED" | "INVALID_TOOL_RESULT";
+  "SENSITIVE_CONTEXT" | "TOKEN_COUNT_FAILED" | "INVALID_TOOL_RESULT" | "INVALID_SUMMARY" |
+  "COMPACTION_DISABLED" | "COMPACTION_FAILED";
 
 interface CountedPart extends ContextPart {
   readonly tokens: number;
@@ -50,8 +52,11 @@ type BudgetFailure = { readonly success: false; readonly error: BudgetError; rea
 interface ContextPlan {
   readonly success: true;
   readonly parts: readonly CountedPart[];
-  readonly omitted: readonly { readonly sourceId: string; readonly index: number; readonly reason: Limit | PruningReason }[];
+  readonly omitted: readonly { readonly sourceId: string; readonly index: number; readonly reason: Limit | PruningReason | "COMPACTED" }[];
   readonly prunedTokens: number;
+  readonly summaries: readonly HistorySummary[];
+  readonly compactedTokens: number;
+  readonly inputTokensBeforeCompaction: number;
   readonly inputTokens: number;
   readonly maxOutputTokens: number;
   readonly remainingContextTokens: number;
@@ -63,6 +68,17 @@ export type ContextReservation = BudgetFailure | (ContextPlan & {
   settle(usage: TokenUsage): void;
   release(): void;
 });
+
+export interface CompactionOptions {
+  readonly summarize?: HistorySummarizer;
+  readonly framingTokens?: number;
+}
+
+interface ContextDraft {
+  readonly success: true;
+  readonly finish: (ids?: readonly number[]) => ContextPlan | BudgetFailure;
+  readonly excerpts: readonly SummaryExcerpt[] | undefined;
+}
 
 function validCount(value: number) {
   return Number.isSafeInteger(value) && value >= 0;
@@ -89,6 +105,8 @@ export function createContextBudget(
   const toolLimit = toolOutput.maxTokens;
   const preserveErrors = toolOutput.preserveErrors;
   const threshold = compaction.enabled ? compaction.threshold : Infinity;
+  const canCompact = compaction.enabled && compaction.strategies.includes("summarize-history");
+  let compactionRequested = false;
   const sources = new Map(harness.context.sources.map(source => [source.id, { ...source }]));
   const preservedSources = new Set(compaction.enabled ? compaction.preserveSources : []);
   const planHistory = createHistoryPruner(compaction, preserveErrors, sources, preservedSources);
@@ -131,7 +149,7 @@ export function createContextBudget(
     return { success: true, available } as const;
   }
 
-  function selectContext(parts: readonly ContextPart[], framingTokens: number): ContextPlan | BudgetFailure {
+  function selectContext(parts: readonly ContextPart[], framingTokens: number, force: boolean, custom: boolean): ContextDraft | BudgetFailure {
     if (!Array.isArray(parts) || !validCount(framingTokens)) return { success: false, error: "INVALID_CONTEXT" };
     parts = [...parts];
     const capacity = inputCapacity();
@@ -208,7 +226,7 @@ export function createContextBudget(
     measured[0] = Object.freeze({ ...system.data, tokens: system.tokens });
     total += system.tokens;
     const pressure = historyPressure || total / window >= threshold || total > available;
-    const { protectedIndices, candidates, outputGroups } = planHistory(historyTokens.size && pressure ? parts : []);
+    const { protectedIndices, candidates, outputGroups } = planHistory(historyTokens.size ? parts : [], pressure || force);
     const required = new Map<ContextSource, number[]>();
     const requested = new Map<ContextSource, number[]>();
     const preserved = new Map<ContextSource, number[]>();
@@ -231,7 +249,8 @@ export function createContextBudget(
 
     let input = framingTokens;
     let prunedTokens = 0;
-    const skipped = new Map<number, Limit | PruningReason>();
+    let recentHistoryOmitted = false;
+    const skipped = new Map<number, Limit | PruningReason | "COMPACTED">();
     const budgets = new Map<ContextSource, number>();
     for (const groups of [required, requested, preserved, recent, optional, older]) {
       for (const source of priority) {
@@ -278,7 +297,11 @@ export function createContextBudget(
           else if (tokens > remaining) reason = "SOURCE_LIMIT";
           else if (tokens > available - input) reason = exhausted;
           if (reason) {
-            if (groups === required) return { success: false, error: reason, sourceId: source.id };
+            const protectedTurn = protectedIndices.has(index);
+            if (groups === required || (protectedTurn && kind !== "tool-result")) {
+              return { success: false, error: reason, sourceId: source.id };
+            }
+            if (protectedTurn) recentHistoryOmitted = true;
             skipped.set(index, reason);
           } else {
             if (outputGroup && measured[index] === part) outputGroup.retained = true;
@@ -289,50 +312,116 @@ export function createContextBudget(
         budgets.set(source, remaining);
       }
     }
-    return Object.freeze({
-      success: true,
-      framingTokens,
-      prunedTokens,
-      parts: Object.freeze(measured.filter((_, index) => !skipped.has(index))),
-      omitted: Object.freeze([...skipped].sort(([a], [b]) => a - b).map(([index, reason]) =>
-        Object.freeze({ sourceId: measured[index]!.sourceId, index, reason }))),
-      inputTokens: input,
-      maxOutputTokens: output,
-      remainingContextTokens: window - input,
-      needsCompaction: input / window >= threshold,
-    });
+    const draft = canCompact && (force || pressure) ? prepareCompaction({
+      parts, measured, sources, preserved: preservedSources, recent: protectedIndices,
+      omitted: skipped, remaining: budgets, threshold, windowPressure: input / window >= threshold,
+      force, customSelection: custom,
+    }) : undefined;
+    if (draft?.error) return { success: false, error: draft.error };
+    const finishCompaction = draft?.finish;
+
+    function finish(ids?: readonly number[]): ContextPlan | BudgetFailure {
+      if (ids !== undefined) {
+        if (toolReceipt && !toolReceipt.isCurrent(task)) return { success: false, error: "INVALID_TOOL_SOURCE" };
+        const current = assembleSystemInstructions();
+        if (!current.success) return current;
+        if (current.data !== systemPart) return { success: false, error: "INVALID_SYSTEM_SOURCE" };
+      }
+      let result;
+      try {
+        result = finishCompaction?.(ids, countTokens, available - input);
+      } catch {
+        return { success: false, error: "TOKEN_COUNT_FAILED" };
+      }
+      if (draft && !result) return { success: false, error: "INVALID_SUMMARY" };
+      const summaries = result?.summaries ?? Object.freeze([]);
+      for (const summary of summaries) {
+        const first = summary.indices[0]!;
+        measured[first] = Object.freeze({ ...result!.replacements.get(first)!, kind: "text" });
+        skipped.delete(first);
+        for (const index of summary.indices.slice(1)) skipped.set(index, "COMPACTED");
+      }
+      const inputTokens = result ? available - result.available : input;
+      return Object.freeze({
+        success: true, framingTokens, prunedTokens, summaries, inputTokens,
+        inputTokensBeforeCompaction: input,
+        compactedTokens: summaries.reduce((sum, summary) => sum + summary.savedTokens, 0),
+        parts: Object.freeze(measured.filter((_, index) => !skipped.has(index))),
+        omitted: Object.freeze([...skipped].sort(([a], [b]) => a - b).map(([index, reason]) =>
+          Object.freeze({ sourceId: measured[index]!.sourceId, index, reason }))),
+        maxOutputTokens: output,
+        remainingContextTokens: window - inputTokens,
+        needsCompaction: recentHistoryOmitted || inputTokens / window >= threshold || !!result?.unresolved,
+      });
+    }
+    return { success: true as const, finish, excerpts: draft?.excerpts };
   }
 
-  function reserve(parts: readonly ContextPart[], framingTokens = 0): ContextReservation {
+  function begin(parts: readonly ContextPart[], framingTokens: number, force: boolean, custom = false): BudgetFailure | ContextDraft {
     const stopped = task.stopReason();
     if (stopped) return { success: false, error: stopped };
     if (activity.active || activity.pending || activity.completion) return { success: false, error: "TASK_BUSY" };
     activity.active++;
     try {
-      const plan = selectContext(parts, framingTokens);
-      const interrupted = task.stopReason();
-      if (interrupted) return { success: false, error: interrupted };
-      if (!plan.success) return plan;
-      const reservation = { inputTokens: plan.inputTokens, outputTokens: plan.maxOutputTokens };
-      pending = reservation;
-      function release() {
-        if (pending !== reservation) throw new Error("Context reservation already closed.");
-        pending = undefined;
-        activity.active--;
-      }
-      return Object.freeze({
-        ...plan,
-        release,
-        settle({ inputTokens, outputTokens }: TokenUsage) {
-          if (!validCount(inputTokens) || !validCount(outputTokens) ||
-              !validCount(usedInput + inputTokens) || !validCount(usedOutput + outputTokens)) {
-            throw new RangeError("Expected nonnegative safe integer token usage.");
-          }
-          release();
-          usedInput += inputTokens;
-          usedOutput += outputTokens;
-        },
-      });
+      const plan = selectContext(parts, framingTokens, force, custom);
+      if (!plan.success) activity.active--;
+      return plan;
+    } catch (error) {
+      activity.active--;
+      throw error;
+    }
+  }
+
+  function commit(plan: ContextPlan | BudgetFailure): ContextReservation {
+    const interrupted = task.stopReason();
+    if (interrupted) return { success: false, error: interrupted };
+    if (!plan.success) return plan;
+    const reservation = { inputTokens: plan.inputTokens, outputTokens: plan.maxOutputTokens };
+    pending = reservation;
+    function release() {
+      if (pending !== reservation) throw new Error("Context reservation already closed.");
+      pending = undefined;
+      activity.active--;
+    }
+    return Object.freeze({
+      ...plan,
+      release,
+      settle({ inputTokens, outputTokens }: TokenUsage) {
+        if (!validCount(inputTokens) || !validCount(outputTokens) ||
+            !validCount(usedInput + inputTokens) || !validCount(usedOutput + outputTokens)) {
+          throw new RangeError("Expected nonnegative safe integer token usage.");
+        }
+        release();
+        compactionRequested = false;
+        usedInput += inputTokens;
+        usedOutput += outputTokens;
+      },
+    });
+  }
+
+  function reserve(parts: readonly ContextPart[], framingTokens = 0): ContextReservation {
+    const draft = begin(parts, framingTokens, compactionRequested);
+    if (!draft.success) return draft;
+    try {
+      return commit(draft.finish());
+    } finally {
+      if (!pending) activity.active--;
+    }
+  }
+
+  async function compact(parts: readonly ContextPart[], options: CompactionOptions = {}): Promise<ContextReservation> {
+    if (!canCompact) return { success: false, error: "COMPACTION_DISABLED" };
+    const { summarize, framingTokens = 0 } = options;
+    const draft = begin(parts, framingTokens, true, !!summarize);
+    if (!draft.success) return draft;
+    try {
+      if (!summarize || !draft.excerpts?.length) return commit(draft.finish());
+      const excerpts = draft.excerpts;
+      const ids = await task.wait(async signal => summarize(excerpts, signal));
+      if (!Array.isArray(ids)) return { success: false, error: "INVALID_SUMMARY" };
+      return commit(draft.finish(ids));
+    } catch {
+      return { success: false, error: task.stopReason() ?? "COMPACTION_FAILED" };
     } finally {
       if (!pending) activity.active--;
     }
@@ -346,6 +435,13 @@ export function createContextBudget(
     toolSource,
     ...createRetrieval(task, sources, integrity, catalog, countTokens, harness.guardrails.resources.maxToolOutputBytes, retrievalCapacity),
     inject: (input: DynamicContextInput) => injectContext(task, sources, integrity, input),
+    canCompact,
+    requestCompaction() {
+      if (!canCompact || task.stopReason() || pending || activity.completion) return false;
+      compactionRequested = true;
+      return true;
+    },
+    compact,
     reserve,
     get usage() {
       return Object.freeze({

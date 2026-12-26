@@ -44,9 +44,20 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
 
   const session = createSession(harness, "implement", {
-    capabilities: new Set(harness.manifest.requires.capabilities),
+    capabilities: new Set([...harness.manifest.requires.capabilities, "prompt-caching"]),
     isReadOnlyTool: () => false,
   }).data;
+  const modelCache = new Map();
+  function settleModelTurn(plan) {
+    const { key, partCount, estimatedTokens } = plan.promptCache;
+    const prefix = JSON.stringify(plan.parts.slice(0, partCount).map(({ sourceId, text }) => [sourceId, text]));
+    const cached = modelCache.get(key);
+    if (cached !== undefined) assert.equal(cached, prefix);
+    const cachedInputTokens = cached === undefined ? 0 : estimatedTokens;
+    modelCache.set(key, prefix);
+    plan.settle({ inputTokens: plan.inputTokens, outputTokens: 1, cachedInputTokens });
+    return cachedInputTokens;
+  }
   tree = await createTaskWorktree(root, session);
   const docker = createDockerSandbox({ dockerPath: resolve("unused-docker"), image: "sha256:" + "0".repeat(64) });
   const commands = [];
@@ -91,7 +102,7 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   assert.equal(plan.prunedTokens, session.context.countTokens(batch.parts[0].text));
   assert.equal(JSON.parse(plan.parts[2].text).callId, "1");
   assert.equal((await completeTask(session, tree, sandbox, approve)).error, "TASK_BUSY");
-  plan.settle({ inputTokens: plan.inputTokens, outputTokens: 1 });
+  assert.equal(settleModelTurn(plan), 0);
   const expanded = await session.context.retrieve({
     task: "Check the new export",
     history: [
@@ -108,7 +119,7 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   assert.ok(compacted.compactedTokens > 2000);
   assert.equal(compacted.prunedTokens, plan.prunedTokens);
   assert.equal((await completeTask(session, tree, sandbox, approve)).error, "TASK_BUSY");
-  compacted.settle({ inputTokens: compacted.inputTokens, outputTokens: 1 });
+  assert.equal(settleModelTurn(compacted), plan.promptCache.estimatedTokens);
 
   const narrative = [
     {
@@ -134,7 +145,9 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   const [completedCheck] = ordered.summaries[1].candidates;
   assert.equal(completedCheck.slot, "completed");
   assert.equal(completedCheck.verified, false);
-  ordered.settle({ inputTokens: ordered.inputTokens, outputTokens: 1 });
+  assert.equal(settleModelTurn(ordered), plan.promptCache.estimatedTokens);
+  assert.equal(session.context.usage.cachedInputTokens, 2 * plan.promptCache.estimatedTokens);
+  assert.equal(session.context.usage.inputTokens, plan.inputTokens + compacted.inputTokens + ordered.inputTokens);
 
   const blocked = await completeTask(session, tree, sandbox, approve);
   assert.deepEqual(blocked.blockers, ["tests"]);

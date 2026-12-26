@@ -6,6 +6,7 @@ export {
 } from "./session.js";
 export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
+export type { PromptCachePrefix } from "./prompt-cache.js";
 export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
 export type { CompactionOptions, ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
 export type { HistorySummary, HistorySummarizer, MemoryCandidate, SummaryExcerpt, SummarySlot } from "./compaction.js";

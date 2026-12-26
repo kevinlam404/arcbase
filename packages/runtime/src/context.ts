@@ -3,6 +3,7 @@ import type { ContextSource, LoadedHarness } from "@arcbase/core";
 import { prepareCompaction, type HistorySummarizer, type HistorySummary, type SummaryExcerpt } from "./compaction.js";
 import { createHistoryPruner, historyOrder, type PruningReason } from "./history.js";
 import { fitSearchResult, historyEntry, injectContext, injectedBatch, isToolError, taskTextError, type DynamicContextInput } from "./injection.js";
+import { createPromptCachePrefix, type PromptCachePrefix } from "./prompt-cache.js";
 import type { SystemInstructionResult } from "./prompt.js";
 import { createRetrieval, isRequestedPart, type ContextDocument } from "./retrieval.js";
 import { toolPartReceipt } from "./tool-definitions.js";
@@ -17,6 +18,7 @@ export interface ContextPart {
 export interface TokenUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
 }
 
 export type TokenCounter = (text: string) => number;
@@ -52,6 +54,7 @@ type BudgetFailure = { readonly success: false; readonly error: BudgetError; rea
 interface ContextPlan {
   readonly success: true;
   readonly parts: readonly CountedPart[];
+  readonly promptCache?: PromptCachePrefix;
   readonly omitted: readonly { readonly sourceId: string; readonly index: number; readonly reason: Limit | PruningReason | "COMPACTED" }[];
   readonly prunedTokens: number;
   readonly summaries: readonly HistorySummary[];
@@ -91,6 +94,7 @@ export function createContextBudget(
   customCounter?: TokenCounter,
   encoding: TokenEncoding = "o200k_base",
   catalog: readonly ContextDocument[] = [],
+  enablePromptCaching = false,
 ) {
   const counter = customCounter ?? encodingCounter(encoding);
   function countTokens(text: string) {
@@ -110,6 +114,7 @@ export function createContextBudget(
   const sources = new Map(harness.context.sources.map(source => [source.id, { ...source }]));
   const preservedSources = new Set(compaction.enabled ? compaction.preserveSources : []);
   const planHistory = createHistoryPruner(compaction, preserveErrors, sources, preservedSources);
+  const describeCachePrefix = enablePromptCaching ? createPromptCachePrefix() : undefined;
   const integrity = { ...harness.context.integrity };
   const toolSources = [...sources.values()].filter(source => source.layer === "tools" && source.required);
   const toolSource = toolSources.length === 1 ? Object.freeze(toolSources[0]!) : undefined;
@@ -118,6 +123,8 @@ export function createContextBudget(
   const activity = taskActivity(task);
   let usedInput = 0;
   let usedOutput = 0;
+  let cachedInput = 0;
+  let cacheReportedInput = 0;
   let pending: TokenUsage | undefined;
 
   function inputCapacity() {
@@ -342,8 +349,10 @@ export function createContextBudget(
         for (const index of summary.indices.slice(1)) skipped.set(index, "COMPACTED");
       }
       const inputTokens = result ? available - result.available : input;
+      const promptCache = describeCachePrefix?.(measured.slice(0, toolReceipt ? 2 : 1));
       return Object.freeze({
         success: true, framingTokens, prunedTokens, summaries, inputTokens,
+        ...(promptCache && { promptCache }),
         inputTokensBeforeCompaction: input,
         compactedTokens: summaries.reduce((sum, summary) => sum + summary.savedTokens, 0),
         parts: Object.freeze(measured.filter((_, index) => !skipped.has(index))),
@@ -386,15 +395,22 @@ export function createContextBudget(
     return Object.freeze({
       ...plan,
       release,
-      settle({ inputTokens, outputTokens }: TokenUsage) {
+      settle({ inputTokens, outputTokens, cachedInputTokens }: TokenUsage) {
         if (!validCount(inputTokens) || !validCount(outputTokens) ||
             !validCount(usedInput + inputTokens) || !validCount(usedOutput + outputTokens)) {
           throw new RangeError("Expected nonnegative safe integer token usage.");
+        }
+        if (cachedInputTokens !== undefined && (!validCount(cachedInputTokens) || cachedInputTokens > inputTokens)) {
+          throw new RangeError("Cached input tokens must be a nonnegative integer within total input tokens.");
         }
         release();
         compactionRequested = false;
         usedInput += inputTokens;
         usedOutput += outputTokens;
+        if (cachedInputTokens !== undefined) {
+          cachedInput += cachedInputTokens;
+          cacheReportedInput += inputTokens;
+        }
       },
     });
   }
@@ -446,6 +462,7 @@ export function createContextBudget(
     get usage() {
       return Object.freeze({
         inputTokens: usedInput, outputTokens: usedOutput,
+        cachedInputTokens: cachedInput, cacheReportedInputTokens: cacheReportedInput,
         reservedInputTokens: pending?.inputTokens ?? 0,
         reservedOutputTokens: pending?.outputTokens ?? 0,
         remainingInputTokens: Math.max(0, maxInputTokens - usedInput - (pending?.inputTokens ?? 0)),

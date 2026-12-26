@@ -113,6 +113,8 @@ export function createSession(
     return { success: false, error: { code: "INVALID_TOKENIZER", message: "Choose one supported encoding or a custom token counter." } };
   }
   const task = createTask(harness.guardrails.resources.taskTimeoutMs);
+  const promptCaching = support?.capabilities.has("prompt-caching") &&
+    (requires.capabilities.includes("prompt-caching") || requires.optionalCapabilities.includes("prompt-caching"));
   const assemble = createInstructionAssembler(harness, mode);
   const assembleSystemInstructions = (): SystemInstructionResult => assemble(session);
   const session: HarnessSession = {
@@ -121,7 +123,9 @@ export function createSession(
     readOnly: selected.readOnly,
     tools,
     task,
-    context: createContextBudget(harness, task, assembleSystemInstructions, countTokens, tokenEncoding, support?.contextCatalog),
+    context: createContextBudget(
+      harness, task, assembleSystemInstructions, countTokens, tokenEncoding, support?.contextCatalog, promptCaching,
+    ),
     assembleSystemInstructions,
     usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };

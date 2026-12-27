@@ -1,4 +1,6 @@
-<h1 align="center">arcbase</h1>
+<p align="center">
+  <img src="assets/arcbase-banner.svg" alt="arcbase" width="750">
+</p>
 
 <p align="center">Install and run task-specific AI agent harnesses.</p>
 
@@ -64,9 +66,6 @@ Use a local Linux image with Node.js at `/usr/local/bin/node`, pnpm on the image
 ```sh
 docker build --tag arcbase-verification:local .
 ```
-
-<details>
-
 
 ### Install the coding harness and run a task
 

@@ -63,6 +63,7 @@ export interface ContainerRecovery {
 }
 
 export interface DockerSandbox extends CommandSandbox {
+  checkAvailable(signal?: AbortSignal): Promise<void>;
   recover(): Promise<ContainerRecovery>;
 }
 
@@ -187,6 +188,10 @@ export function createDockerSandbox({
   const backend: DockerSandbox = {
     awaitCleanup: true,
     supports,
+    async checkAvailable(signal) {
+      const found = await control(["image", "inspect", "--format", "{{.Id}} {{.Os}}", image], signal);
+      if (found !== image + " linux") throw new ToolRequestError("SANDBOX_UNAVAILABLE");
+    },
     recover() {
       recovery ??= recoverAbandoned().then(result => {
         initialized = result.unresolved.length === 0;

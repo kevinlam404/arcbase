@@ -10,6 +10,7 @@
     "test": "pnpm run build && node --test tests/*.test.mjs"
   },
   "devDependencies": {
+    "@arcbase/cli": "workspace:*",
     "@types/node": "^24.19.5",
     "typescript": "^7.0.2"
   }

@@ -270,6 +270,15 @@ export function createWorktreeChanges(
 
   return {
     session, apply, rollback, verifyRoot, close,
+    patchEntries() {
+      verifyRoot();
+      const entries = journal?.entries() ?? [];
+      for (const entry of entries) {
+        target(entry);
+        if (entry.pending) throw new ToolRequestError("RECOVERY_REQUIRED");
+      }
+      return entries;
+    },
     get revision() { return revision; },
     get writable() { return !closed && !restoring; },
     get hasPendingChanges() { return appliedChanges > 0 || restoring || closed; },

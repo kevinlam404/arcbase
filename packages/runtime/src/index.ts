@@ -34,6 +34,7 @@ export { listProcesses, type ProcessSnapshot } from "./tools/process.js";
 export { createDockerSandbox, type DockerSandbox, type ContainerRecovery } from "./tools/docker.js";
 export type { CommandSandbox, SandboxEntry, SandboxProgress, SandboxRequest, SandboxResult, SandboxSnapshot } from "./tools/sandbox.js";
 export { createTaskWorktree, recoverTaskWorktree, type TaskWorktree } from "./worktree.js";
+export { createVerifiedPatch } from "./patch.js";
 
 export {
   createToolExecutor,

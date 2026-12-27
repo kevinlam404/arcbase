@@ -8,12 +8,24 @@ importers:
 
   .:
     devDependencies:
+      '@arcbase/cli':
+        specifier: workspace:*
+        version: link:packages/cli
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
+
+  packages/cli:
+    dependencies:
+      '@arcbase/registry':
+        specifier: workspace:*
+        version: link:../registry
+      '@arcbase/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
   packages/core: {}
 

@@ -13,7 +13,9 @@ Run from the root of a Git repository with at least one commit.
 The unified patch goes to stdout. Verification and the review worktree path go to stderr.
 
 Configuration:
-  OPENAI_API_KEY, ARCBASE_MODEL (exact OpenAI model ID)
+  ARCBASE_PROVIDER (openai by default, or gemini)
+  OPENAI_API_KEY for OpenAI, or GEMINI_API_KEY for Gemini
+  ARCBASE_MODEL (exact model ID for the selected provider)
   ARCBASE_INPUT_USD_PER_MILLION, ARCBASE_OUTPUT_USD_PER_MILLION (upper-bound token rates)
   ARCBASE_DOCKER_PATH (absolute CLI path), ARCBASE_DOCKER_IMAGE (local Linux image ID)
   ARCBASE_DOCKER_ENDPOINT (optional local Unix socket or Windows named pipe)
@@ -25,6 +27,8 @@ export interface RunBackends {
   readonly provider: ModelProvider;
   readonly sandbox: CommandSandbox;
 }
+
+export class RunConfigurationError extends Error {}
 
 interface RunOptions {
   readonly workspace: string;
@@ -72,8 +76,9 @@ export async function runCli(args: readonly string[], options: RunOptions): Prom
   let backends: RunBackends;
   try {
     backends = await options.configure();
-  } catch {
-    info(signal.aborted ? "Task cancelled." : "Could not configure OpenAI and the Docker sandbox. Check the environment and local image listed in --help.");
+  } catch (error) {
+    info(signal.aborted ? "Task cancelled." : error instanceof RunConfigurationError ? error.message :
+      "Could not configure the model provider and Docker sandbox. See --help.");
     return signal.aborted ? 130 : 1;
   }
 

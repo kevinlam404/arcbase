@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline/promises";
-import { createDockerSandbox, createOpenAIProvider, type RequestApproval } from "@arcbase/runtime";
-import { runCli } from "./run.js";
+import { createDockerSandbox, createGeminiProvider, createOpenAIProvider, type RequestApproval } from "@arcbase/runtime";
+import { runCli, RunConfigurationError } from "./run.js";
 
 function terminalText(text: string) {
   return text.replaceAll("\r\n", "\n").replace(
@@ -11,14 +11,14 @@ function terminalText(text: string) {
 
 function required(name: string) {
   const value = process.env[name]?.trim();
-  if (!value) throw new Error("Missing configuration.");
+  if (!value) throw new RunConfigurationError(`Set ${name} before running arcbase.`);
   return value;
 }
 
 function rate(name: string) {
   const value = Number(required(name));
   if (!Number.isFinite(value) || value <= 0 || !Number.isSafeInteger(Math.ceil(value * 1_000_000))) {
-    throw new Error("Invalid token rate.");
+    throw new RunConfigurationError(`Set ${name} to a positive USD rate per million tokens.`);
   }
   return value;
 }
@@ -51,22 +51,39 @@ try {
     signal: controller.signal,
     requestApproval,
     async configure() {
-      const provider = createOpenAIProvider({
-        apiKey: required("OPENAI_API_KEY"),
+      const providerName = process.env.ARCBASE_PROVIDER?.trim() || "openai";
+      if (providerName !== "openai" && providerName !== "gemini") {
+        throw new RunConfigurationError("Set ARCBASE_PROVIDER to openai or gemini.");
+      }
+      const gemini = providerName === "gemini";
+      const createProvider = gemini ? createGeminiProvider : createOpenAIProvider;
+      const modelOptions = {
+        apiKey: required(gemini ? "GEMINI_API_KEY" : "OPENAI_API_KEY"),
         model: required("ARCBASE_MODEL"),
         pricing: {
           maxInputUsdPerMillion: rate("ARCBASE_INPUT_USD_PER_MILLION"),
           maxOutputUsdPerMillion: rate("ARCBASE_OUTPUT_USD_PER_MILLION"),
         },
-      });
+      };
+      let provider;
+      try {
+        provider = createProvider(modelOptions);
+      } catch {
+        throw new RunConfigurationError(`Set ARCBASE_MODEL to a valid ${providerName} model ID.`);
+      }
       const endpoint = process.env.ARCBASE_DOCKER_ENDPOINT?.trim();
-      const sandbox = createDockerSandbox({
+      const sandboxOptions = {
         dockerPath: required("ARCBASE_DOCKER_PATH"),
         image: required("ARCBASE_DOCKER_IMAGE"),
         ...(endpoint && { endpoint }),
-      });
-      await sandbox.checkAvailable(controller.signal);
-      return { provider, sandbox };
+      };
+      try {
+        const sandbox = createDockerSandbox(sandboxOptions);
+        await sandbox.checkAvailable(controller.signal);
+        return { provider, sandbox };
+      } catch {
+        throw new RunConfigurationError("Could not open the configured Docker socket or find the selected Linux image.");
+      }
     },
   });
 } catch {

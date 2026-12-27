@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../packages/cli/dist/run.js";
-import { createDockerSandbox } from "../packages/runtime/dist/index.js";
+import { createDockerSandbox, createGeminiProvider } from "../packages/runtime/dist/index.js";
 
 const bin = fileURLToPath(new URL("../packages/cli/bin/arcbase.mjs", import.meta.url));
 const task = "Change the configured limit to 2.";
@@ -35,7 +35,16 @@ test("arcbase help works through the executable entry point", () => {
   const result = spawnSync(process.execPath, [bin, "--help"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /arcbase run coding --task/);
+  assert.match(result.stdout, /GEMINI_API_KEY/);
   assert.equal(result.stderr, "");
+});
+
+test("the executable selects Gemini credentials without requiring an OpenAI key", () => {
+  const env = { ...process.env, ARCBASE_PROVIDER: "gemini", GEMINI_API_KEY: "", OPENAI_API_KEY: "" };
+  const result = spawnSync(process.execPath, [bin, "run", "coding", "--task", task], { env, encoding: "utf8" });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Set GEMINI_API_KEY/);
+  assert.doesNotMatch(result.stderr, /OPENAI_API_KEY/);
 });
 
 test("invalid commands and blank tasks exit before configuring backends", async () => {
@@ -181,4 +190,48 @@ test("failed verification withholds the patch and preserves the changed worktree
   const worktree = stderr.find(line => line.startsWith("Review worktree — ")).slice("Review worktree — ".length);
   assert.equal(await readFile(join(worktree, "settings.json"), "utf8"), changed);
   assert.equal(await readFile(join(workspace, "settings.json"), "utf8"), baseline);
+});
+
+test("the CLI can read, edit, and return a verified patch through the Gemini adapter", async t => {
+  const { workspace, git } = await fixture(t);
+  const { sandbox, commands } = backends(workspace);
+  let turns = 0;
+  const provider = createGeminiProvider({
+    apiKey: "fixture-gemini-key", model: "gemini-test",
+    pricing: { maxInputUsdPerMillion: 0.30, maxOutputUsdPerMillion: 2.50 },
+    async fetch(url, request) {
+      if (url.endsWith(":countTokens")) return Response.json({ totalTokens: 800 });
+      const body = JSON.parse(request.body);
+      const input = body.contents[0].parts;
+      let part;
+      if (++turns === 1) {
+        assert.equal(input.at(-1).text, task);
+        part = { functionCall: { name: "read", args: { path: "settings.json" } } };
+      } else if (turns === 2) {
+        assert.ok(input.some(item => item.text.includes("settings.json")));
+        assert.ok(input.some(item => item.text.includes(JSON.stringify(baseline))));
+        part = { functionCall: { name: "edit", args: { path: "settings.json", oldText: '"limit":1', newText: '"limit":2' } } };
+      } else {
+        assert.equal(turns, 3);
+        assert.ok(input.some(item => item.text.includes('"applied":true')));
+        part = { text: "Changed and verified." };
+      }
+      return Response.json({
+        modelVersion: "gemini-test",
+        usageMetadata: { promptTokenCount: 800, candidatesTokenCount: 25, totalTokenCount: 825 },
+        candidates: [{ finishReason: "STOP", content: { role: "model", parts: [part] } }],
+      });
+    },
+  });
+  const { result, stdout, stderr } = run(["run", "coding", "--task", task], {
+    workspace, configure: async () => ({ provider, sandbox }), requestApproval: approveVerification,
+  });
+  assert.equal(await result, 0, stderr.join("\n"));
+  assert.equal(turns, 3);
+  assert.deepEqual(commands, ["project.typecheck", "project.build", "project.test"]);
+  assert.match(stderr.join("\n"), /typecheck passed, build passed, tests passed, diff passed/);
+  assert.equal(await readFile(join(workspace, "settings.json"), "utf8"), baseline);
+  const filename = join(workspace, "review.patch");
+  await writeFile(filename, stdout.join(""));
+  git("apply", "--check", filename);
 });

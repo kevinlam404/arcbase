@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "pnpm -r run build",
+    "package:cli": "pnpm run build && node scripts/package-cli.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "test": "pnpm run build && node --test tests/*.test.mjs"
   },

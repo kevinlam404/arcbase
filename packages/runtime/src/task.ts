@@ -5,6 +5,7 @@ interface TaskActivity {
   readonly pending: boolean;
   completion?: object;
   modelTurn?: true;
+  agentLoop?: true;
   finish(): void;
 }
 

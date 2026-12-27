@@ -15,6 +15,7 @@ import { toolPartReceipt, type ToolDefinitionResult } from "./tool-definitions.j
 
 export interface ModelTurnInput extends RetrievalInput {
   readonly framingTokens?: number;
+  readonly requiredToolCallIds?: readonly string[];
 }
 
 type PreparationFailure = Extract<ContextReservation | DynamicContextResult | SystemInstructionResult | ToolDefinitionResult, { success: false }>;
@@ -102,7 +103,7 @@ async function performModelTurn(
   }
 
   const parts = definitions ? [systemPart, definitions.data, ...batch.parts] : [systemPart, ...batch.parts];
-  const plan = context.reserve(parts, input.framingTokens);
+  const plan = context.reserve(parts, input.framingTokens, input.requiredToolCallIds);
   if (!plan.success) return plan;
   let settled = false;
   let unconfirmedInput: number | undefined;

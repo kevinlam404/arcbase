@@ -59,7 +59,7 @@ export function createHistoryPruner(
 
       let duplicate = false;
       if (deduplicate) {
-        const key = JSON.stringify([source.id, entry.toolId]);
+        const key = JSON.stringify([source.id, entry.toolId, entry.argumentsKey]);
         const outputs = seen.get(key) ?? new Map<string, OutputGroup>();
         const existing = outputs.get(entry.snapshot);
         const group = existing ?? { retained: false };

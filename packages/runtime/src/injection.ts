@@ -13,7 +13,13 @@ export interface ContextReference {
 
 export type HistoryEntry =
   | { readonly sourceId: string; readonly role: "user" | "assistant"; readonly text: string; readonly messageId?: string }
-  | { readonly sourceId: string; readonly role: "tool"; readonly callId: string; readonly result: ToolResult };
+  | {
+      readonly sourceId: string;
+      readonly role: "tool";
+      readonly callId: string;
+      readonly result: ToolResult;
+      readonly arguments?: Readonly<Record<string, unknown>>;
+    };
 
 export interface DynamicContextInput {
   readonly task: string;
@@ -43,6 +49,8 @@ const historyParts = new WeakMap<ContextPart, {
   turn: number;
   messageId?: string;
   toolId?: string;
+  callId?: string;
+  argumentsKey?: string;
   snapshot?: string;
   failed?: boolean;
 }>();
@@ -174,7 +182,7 @@ export function injectContext(
     }
     previousRole = role;
     if (role === "tool") {
-      const { callId, result } = entry;
+      const { callId, result, arguments: args } = entry;
       const recorded = results.get(result);
       if (!hasText(callId) || callIds.has(callId) || usedResults.has(result) || recorded?.task !== task ||
           (workspace !== undefined && recorded.workspace !== workspace)) {
@@ -183,10 +191,23 @@ export function injectContext(
       workspace = recorded.workspace;
       callIds.add(callId);
       usedResults.add(result);
-      const text = encode({ role, callId, toolId: recorded.toolId, result: JSON.parse(recorded.snapshot) });
+      if (args !== undefined && (!args || typeof args !== "object" || Array.isArray(args))) {
+        return { success: false, error: "INVALID_CONTEXT", sourceId };
+      }
+      let text: string | undefined;
+      let argumentsKey: string | undefined;
+      try {
+        argumentsKey = args === undefined ? undefined : JSON.stringify(args);
+        text = encode({ role, callId, toolId: recorded.toolId, arguments: args, result: JSON.parse(recorded.snapshot) });
+      } catch {
+        return { success: false, error: "INVALID_CONTEXT", sourceId };
+      }
       if (!text) return { success: false, error: "SENSITIVE_CONTEXT", sourceId };
       const part: ContextPart = { sourceId, text, kind: "tool-result" };
-      historyParts.set(part, { turn, toolId: recorded.toolId, snapshot: recorded.snapshot, failed: recorded.failed });
+      historyParts.set(part, {
+        turn, callId, toolId: recorded.toolId, snapshot: recorded.snapshot, failed: recorded.failed,
+        ...(argumentsKey !== undefined && { argumentsKey }),
+      });
       parts.push(part);
     } else if (role === "user" || role === "assistant") {
       const { text, messageId } = entry;

@@ -9,6 +9,7 @@ export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
 export type { PromptCachePrefix } from "./prompt-cache.js";
 export { runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
+export { runAgentLoop, type AgentLoopOptions, type AgentLoopResult } from "./agent-loop.js";
 export { createOpenAIProvider, type OpenAIProviderOptions } from "./model/openai.js";
 export type { ModelIncompleteReason, ModelPricing, ModelProvider, ModelProviderResult, ModelReply, ModelRequest, ModelToolCall } from "./model/provider.js";
 export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";

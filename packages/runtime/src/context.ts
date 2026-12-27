@@ -162,8 +162,11 @@ export function createContextBudget(
     return { success: true, available } as const;
   }
 
-  function selectContext(parts: readonly ContextPart[], framingTokens: number, force: boolean, custom: boolean): ContextDraft | BudgetFailure {
-    if (!Array.isArray(parts) || !validCount(framingTokens)) return { success: false, error: "INVALID_CONTEXT" };
+  function selectContext(
+    parts: readonly ContextPart[], framingTokens: number, force: boolean, custom: boolean, requiredToolCallIds: readonly string[],
+  ): ContextDraft | BudgetFailure {
+    if (!Array.isArray(parts) || !validCount(framingTokens) || !Array.isArray(requiredToolCallIds) ||
+        requiredToolCallIds.some(id => typeof id !== "string" || !id.trim())) return { success: false, error: "INVALID_CONTEXT" };
     parts = [...parts];
     const capacity = inputCapacity();
     if (!capacity.success) return capacity;
@@ -247,6 +250,11 @@ export function createContextBudget(
     const pressure = historyPressure || total / window >= threshold || total > available;
     const { protectedIndices, candidates, outputGroups } = planHistory(historyTokens.size ? parts : [], pressure || force);
     const required = new Map<ContextSource, number[]>();
+    const pendingResults = new Map<ContextSource, number[]>();
+    const outstanding = new Set(requiredToolCallIds);
+    const notices = new Map<number, { text: string; tokens: number }>();
+    const pendingBySource = new Map<ContextSource, number>();
+    let pendingTokens = 0;
     const requested = new Map<ContextSource, number[]>();
     const preserved = new Map<ContextSource, number[]>();
     const recent = new Map<ContextSource, number[]>();
@@ -256,7 +264,23 @@ export function createContextBudget(
       const part = parts[index]!;
       const source = sources.get(measured[index]!.sourceId)!;
       let group = optional;
-      if (source.required || (preserveErrors && isToolError(part))) group = required;
+      const entry = part.kind === "tool-result" ? historyEntry(parts[index]!) : undefined;
+      const pendingResult = entry?.callId !== undefined && outstanding.delete(entry.callId);
+      if (pendingResult) {
+        const text = JSON.stringify({ role: "tool", callId: entry?.callId, toolId: entry?.toolId, outputOmitted: true });
+        try {
+          const tokens = countTokens(text);
+          const minimum = Math.min(tokens, measured[index]!.tokens);
+          notices.set(index, { text, tokens });
+          pendingTokens += minimum;
+          pendingBySource.set(source, (pendingBySource.get(source) ?? 0) + minimum);
+        } catch {
+          return { success: false, error: "TOKEN_COUNT_FAILED", sourceId: source.id };
+        }
+      }
+      if (source.required) group = required;
+      else if (pendingResult) group = pendingResults;
+      else if (preserveErrors && isToolError(part)) group = required;
       else if (isRequestedPart(part)) group = requested;
       else if (preservedSources.has(source.id)) group = preserved;
       else if (protectedIndices.has(index)) group = recent;
@@ -265,13 +289,14 @@ export function createContextBudget(
       indices.push(index);
       group.set(source, indices);
     }
+    if (outstanding.size) return { success: false, error: "INVALID_TOOL_RESULT" };
 
     let input = framingTokens;
     let prunedTokens = 0;
     let recentHistoryOmitted = false;
     const skipped = new Map<number, Limit | PruningReason | "COMPACTED">();
     const budgets = new Map<ContextSource, number>();
-    for (const groups of [required, requested, preserved, recent, optional, older]) {
+    for (const groups of [required, pendingResults, requested, preserved, recent, optional, older]) {
       for (const source of priority) {
         const indices = groups.get(source);
         if (!indices) {
@@ -291,7 +316,18 @@ export function createContextBudget(
           const { kind } = part;
           let tokens = part.tokens;
           const limit = Math.min(toolLimit, remaining, available - input);
-          if (kind === "tool-result" && tokens > limit) {
+          const notice = notices.get(index);
+          if (notice) {
+            const minimum = Math.min(notice.tokens, tokens);
+            pendingTokens -= minimum;
+            const laterInSource = pendingBySource.get(source)! - minimum;
+            pendingBySource.set(source, laterInSource);
+            const detailLimit = Math.min(toolLimit, remaining - laterInSource, available - input - pendingTokens);
+            if (tokens > detailLimit && notice.tokens < tokens && notice.tokens <= limit) {
+              measured[index] = Object.freeze({ ...part, ...notice });
+              tokens = notice.tokens;
+            }
+          } else if (kind === "tool-result" && tokens > limit) {
             try {
               const fitted = fitSearchResult(parts[index]!, limit, countTokens);
               if (fitted) {
@@ -315,7 +351,7 @@ export function createContextBudget(
           const pruning = candidates.get(index);
           const outputGroup = outputGroups.get(index);
           const canPrune = pruning !== "DUPLICATE_TOOL_RESULT" || outputGroup?.retained;
-          if (pruning && canPrune && tokens <= toolLimit) {
+          if (!notice && pruning && canPrune && tokens <= toolLimit) {
             const windowPressure = (input + tokens) / window >= threshold || tokens > available - input;
             const sourcePressure = (source.maxTokens - remaining + tokens) / source.maxTokens >= threshold;
             if (windowPressure || sourcePressure) {
@@ -330,7 +366,7 @@ export function createContextBudget(
           else if (tokens > available - input) reason = exhausted;
           if (reason) {
             const protectedTurn = protectedIndices.has(index);
-            if (groups === required || (protectedTurn && kind !== "tool-result")) {
+            if (groups === required || notice || (protectedTurn && kind !== "tool-result")) {
               return { success: false, error: reason, sourceId: source.id };
             }
             if (protectedTurn) recentHistoryOmitted = true;
@@ -391,13 +427,15 @@ export function createContextBudget(
     return { success: true as const, finish, excerpts: draft?.excerpts };
   }
 
-  function begin(parts: readonly ContextPart[], framingTokens: number, force: boolean, custom = false): BudgetFailure | ContextDraft {
+  function begin(
+    parts: readonly ContextPart[], framingTokens: number, force: boolean, custom = false, requiredToolCallIds: readonly string[] = [],
+  ): BudgetFailure | ContextDraft {
     const stopped = task.stopReason();
     if (stopped) return { success: false, error: stopped };
     if (activity.active || activity.pending || activity.completion) return { success: false, error: "TASK_BUSY" };
     activity.active++;
     try {
-      const plan = selectContext(parts, framingTokens, force, custom);
+      const plan = selectContext(parts, framingTokens, force, custom, requiredToolCallIds);
       if (!plan.success) activity.active--;
       return plan;
     } catch (error) {
@@ -451,8 +489,8 @@ export function createContextBudget(
     });
   }
 
-  function reserve(parts: readonly ContextPart[], framingTokens = 0): ContextReservation {
-    const draft = begin(parts, framingTokens, compactionRequested);
+  function reserve(parts: readonly ContextPart[], framingTokens = 0, requiredToolCallIds: readonly string[] = []): ContextReservation {
+    const draft = begin(parts, framingTokens, compactionRequested, false, requiredToolCallIds);
     if (!draft.success) return draft;
     try {
       return commit(draft.finish());

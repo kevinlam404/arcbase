@@ -1,0 +1,117 @@
+<h1 align="center">arcbase</h1>
+
+<p align="center">Install and run task-specific AI agent harnesses.</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#development">Development</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
+# arcbase
+
+AI models are capable, but to do real work reliably they need the right
+tools, context, and limits, plus a way to check the results. Setting all
+that up yourself takes time.
+
+arcbase packages it into ready-made harnesses, each built for a kind of
+task. You don't have to build your own. Install the one that fits what
+you want the model to do, then use it with a model provider.
+
+Each harness defines a domain, tools, guardrails, context, memory, and
+verification.
+
+## Today
+
+The first harness is `coding`. It lets models read,
+search, and edit a Git project in a separate worktree. Required checks
+must pass before arcbase returns a patch for your review.
+
+## Where we're headed
+
+We want to offer harnesses for many kinds of tasks, so you can install
+the one you need and get to work.
+
+## Quick start
+
+You’ll need Node.js 24 or newer, npm, Git, and a local Docker engine running Linux containers. Running a task requires a Git repository with at least one commit.
+
+### Install the CLI
+
+Install the included tarball from the extracted private prerelease kit.
+
+```sh
+npm install --global ./arcbase-cli-0.1.0.tgz
+```
+
+From an arcbase checkout, build and install the tarball with pnpm and npm.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm package:cli
+npm install --global ./dist/arcbase-cli-0.1.0.tgz
+```
+
+### Configure a model and verification image
+
+Use a local Linux image with Node.js at `/usr/local/bin/node`, pnpm on the image’s `PATH`, and the tooling your project’s verification scripts need. The prerelease kit includes an example Dockerfile for its dependency-free smoke project. Run the build from the directory containing your verification Dockerfile.
+
+```sh
+docker build --tag arcbase-verification:local .
+```
+
+<details>
+
+
+### Install the coding harness and run a task
+
+Install and run the harness from your Git project root.
+
+```sh
+arcbase install coding
+arcbase run coding --task "Fix the failing parser test" > verified.patch
+git apply --check verified.patch
+```
+
+The bundled harness expects `pnpm typecheck`, `pnpm build`, and `pnpm test` in the target project. Review approval prompts during the run. Verification results and the review worktree path go to stderr so stdout can be saved as a patch.
+
+## How it works
+
+```mermaid
+flowchart LR
+    Install["arcbase install coding"] --> Harness["Installed harness"]
+    Harness --> Run["arcbase run coding"]
+    Run --> Model["Gemini or OpenAI"]
+    Run --> Worktree["Temporary Git worktree"]
+    Worktree --> Verify["Docker checks and Git diff check"]
+    Verify -->|Required checks pass| Patch["Verified patch"]
+```
+
+The CLI validates the installed harness before configuring the model. The runtime limits the tools and commands the agent can use, prepares edits in the task worktree, and runs checks against the resulting snapshot. [Security policy](SECURITY.md)
+
+## Development
+
+| Path | Responsibility |
+| --- | --- |
+| [`packages/core`](packages/core) | Shared harness contracts |
+| [`packages/registry`](packages/registry) and [`packages/validator`](packages/validator) | Harness loading and validation |
+| [`packages/runtime`](packages/runtime) | Agent loop, tools, policy, context, memory, and verification |
+| [`packages/cli`](packages/cli) | Installation, execution, and CLI entry point |
+| [`registry/harness/coding`](registry/harness/coding) | Bundled coding harness |
+
+```sh
+pnpm install --frozen-lockfile
+pnpm test
+pnpm typecheck
+```
+
+For a behavior change, include focused tests alongside the code. For a packaging or sandbox change, verify the workflow from a disposable Git project.
+
+## License
+
+arcbase is licensed under the [MIT License](LICENSE).

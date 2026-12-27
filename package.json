@@ -2,6 +2,7 @@
   "name": "arcbase",
   "version": "0.0.1",
   "private": true,
+  "license": "MIT",
   "description": "an open-source foundational architecture knowledge base for ai agents/sub agents",
   "type": "module",
   "scripts": {

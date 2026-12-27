@@ -48,11 +48,12 @@ try {
     await writeManifest(destination, { name, version, type, main, types, exports });
   }
 
-  const { name, version, description, type, bin, engines, files } = cli.manifest;
+  const { name, version, description, license, type, bin, engines, files } = cli.manifest;
+  await copyFile(join(root, "LICENSE"), join(stage, "LICENSE"));
   await cp(join(cli.directory, "bin"), join(stage, "bin"), { recursive: true });
   await cp(join(cli.directory, "dist"), join(stage, "dist"), { recursive: true });
   await writeManifest(stage, {
-    name, version, description, type, bin, engines, files, private: true,
+    name, version, description, license, type, bin, engines, files, private: true,
     dependencies: Object.fromEntries([...bundledVersions, ...external]),
     bundleDependencies: [...bundledVersions.keys()],
   });
@@ -69,6 +70,7 @@ try {
   const archiveFiles = new Set(packed.files.map(file => file.path));
   for (const path of [
     "bin/arcbase.mjs",
+    "LICENSE",
     "dist/registry/harness/coding/manifest.yaml",
     "node_modules/@arcbase/runtime/dist/tools/docker-runner.js",
     "node_modules/@arcbase/validator/dist/schemas/harness/manifest.schema.json",

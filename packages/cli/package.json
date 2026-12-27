@@ -7,7 +7,7 @@
     "arcbase": "./bin/arcbase.mjs"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('../../registry/harness/coding', 'dist/registry/harness/coding', { recursive: true })\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

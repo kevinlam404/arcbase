@@ -361,11 +361,15 @@ export async function recoverTaskWorktree(
   }
 }
 
-export async function createTaskWorktree(workspace: string, session?: HarnessSession) {
+export async function requireGitWorkspaceRoot(workspace: string) {
   const root = await realpath(workspace);
   const top = await realpath(await git(root, "rev-parse", "--show-toplevel"));
   if (root !== top) throw new Error("Expected the repository root.");
+  return root;
+}
 
+export async function createTaskWorktree(workspace: string, session?: HarnessSession) {
+  const root = await requireGitWorkspaceRoot(workspace);
   const temporaryRoot = await realpath(tmpdir());
   const location = relative(root, temporaryRoot);
   if (!isAbsolute(location) && location !== ".." && !location.startsWith(`..${sep}`)) {

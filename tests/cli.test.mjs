@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,7 @@ const task = "Change the configured limit to 2.";
 const committed = '{"limit":1,"owner":"original"}\n';
 const baseline = '{"limit":1,"owner":"local"}\n';
 const changed = '{"limit":2,"owner":"local"}\n';
+const installedPath = workspace => join(workspace, ".arcbase", "harness", "coding");
 const verificationActions = new Set(["project.typecheck", "project.build", "project.test", "git.diff"]);
 const approveVerification = async request =>
   request.actions.length === 1 && verificationActions.has(request.actions[0]);
@@ -34,21 +35,24 @@ function run(args, options = {}) {
 test("arcbase help works through the executable entry point", () => {
   const result = spawnSync(process.execPath, [bin, "--help"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /arcbase install coding/);
   assert.match(result.stdout, /arcbase run coding --task/);
   assert.match(result.stdout, /GEMINI_API_KEY/);
   assert.equal(result.stderr, "");
 });
 
-test("the executable selects Gemini credentials without requiring an OpenAI key", () => {
+test("the executable selects Gemini credentials without requiring an OpenAI key", async t => {
+  const { workspace } = await fixture(t);
   const env = { ...process.env, ARCBASE_PROVIDER: "gemini", GEMINI_API_KEY: "", OPENAI_API_KEY: "" };
-  const result = spawnSync(process.execPath, [bin, "run", "coding", "--task", task], { env, encoding: "utf8" });
+  const result = spawnSync(process.execPath, [bin, "run", "coding", "--task", task], { cwd: workspace, env, encoding: "utf8" });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /Set GEMINI_API_KEY/);
   assert.doesNotMatch(result.stderr, /OPENAI_API_KEY/);
 });
 
 test("invalid commands and blank tasks exit before configuring backends", async () => {
-  for (const args of [["run", "coding"], ["run", "coding", "--task", "  "], ["run", "other", "--task", task], ["--unknown"]]) {
+  for (const args of [["run", "coding"], ["run", "coding", "--task", "  "], ["run", "other", "--task", task],
+    ["install", "other"], ["install", "coding", "--task", task], ["--unknown"]]) {
     const { result, stdout, stderr } = run(args);
     assert.equal(await result, 2);
     assert.equal(stdout.join(""), "");
@@ -56,8 +60,10 @@ test("invalid commands and blank tasks exit before configuring backends", async 
   }
 });
 
-test("unavailable backends fail before a worktree or model turn", async () => {
+test("unavailable backends fail before a worktree or model turn", async t => {
+  const { workspace } = await fixture(t);
   const { result, stdout, stderr } = run(["run", "coding", "--task", task], {
+    workspace,
     async configure() { throw new Error("test-sensitive-config"); },
   });
   assert.equal(await result, 1);
@@ -66,7 +72,7 @@ test("unavailable backends fail before a worktree or model turn", async () => {
   assert.doesNotMatch(stderr.join("\n"), /test-sensitive-config|Review worktree/);
 });
 
-async function fixture(t) {
+async function fixture(t, install = true) {
   const temp = await realpath(tmpdir());
   const workspace = await mkdtemp(join(temp, "arcbase-cli-test-"));
   const git = (...args) => execFileSync("git", [
@@ -88,8 +94,75 @@ async function fixture(t) {
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
   await writeFile(join(workspace, "settings.json"), baseline);
   await writeFile(join(workspace, "local.txt"), "Existing untracked file\n");
+  if (install) {
+    const setup = run(["install", "coding"], { workspace });
+    assert.equal(await setup.result, 0, setup.stderr.join("\n"));
+  }
   return { workspace, git };
 }
+
+test("the executable installs and records the bundled coding harness from a fresh Git repository", async t => {
+  const { workspace, git } = await fixture(t, false);
+  const before = git("rev-parse", "HEAD");
+  const result = spawnSync(process.execPath, [bin, "install", "coding"], { cwd: workspace, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Installed coding 0\.1\.0/);
+  assert.deepEqual(await readdir(installedPath(workspace)), [
+    "context.yaml", "domain.yaml", "guardrails.yaml", "install.json", "manifest.yaml", "memory.yaml", "tools.yaml", "verification.yaml",
+  ]);
+  const record = JSON.parse(await readFile(join(installedPath(workspace), "install.json"), "utf8"));
+  assert.deepEqual(record, { id: "harness/coding", version: "0.1.0" });
+  assert.equal(git("rev-parse", "HEAD"), before);
+  assert.equal(git("diff", "--cached"), "");
+});
+
+test("concurrent installs converge and reinstall preserves valid local changes", async t => {
+  const { workspace } = await fixture(t, false);
+  const one = run(["install", "coding"], { workspace });
+  const two = run(["install", "coding"], { workspace });
+  assert.deepEqual(await Promise.all([one.result, two.result]), [0, 0], [...one.stderr, ...two.stderr].join("\n"));
+  assert.equal([...one.stderr, ...two.stderr].filter(line => line.startsWith("Installed coding")).length, 1);
+  assert.deepEqual(await readdir(join(workspace, ".arcbase", "harness")), ["coding"]);
+  const domain = join(installedPath(workspace), "domain.yaml");
+  const local = (await readFile(domain, "utf8")) + "\n# Local harness note\n";
+  await writeFile(domain, local);
+  const reinstall = run(["install", "coding"], { workspace });
+  assert.equal(await reinstall.result, 0, reinstall.stderr.join("\n"));
+  assert.match(reinstall.stderr.join("\n"), /already installed/);
+  assert.equal(await readFile(domain, "utf8"), local);
+});
+
+test("run requires an installed harness and rejects a version mismatch before configuring backends", async t => {
+  const { workspace } = await fixture(t, false);
+  let configured = false;
+  const options = { workspace, async configure() { configured = true; throw new Error("unexpected"); } };
+  const missing = run(["run", "coding", "--task", task], options);
+  assert.equal(await missing.result, 1);
+  assert.match(missing.stderr.join("\n"), /arcbase install coding/);
+  const install = run(["install", "coding"], { workspace });
+  assert.equal(await install.result, 0, install.stderr.join("\n"));
+  const filename = join(installedPath(workspace), "install.json");
+  const modified = '{"id":"harness/coding","version":"9.9.9"}';
+  await writeFile(filename, modified);
+  const mismatched = run(["run", "coding", "--task", task], options);
+  assert.equal(await mismatched.result, 1);
+  assert.match(mismatched.stderr.join("\n"), /version differs from install.json/);
+  const reinstall = run(["install", "coding"], { workspace });
+  assert.equal(await reinstall.result, 1);
+  assert.equal(await readFile(filename, "utf8"), modified);
+  assert.equal(configured, false);
+});
+
+test("install refuses a redirected .arcbase directory", async t => {
+  const { workspace } = await fixture(t, false);
+  const outside = await mkdtemp(join(tmpdir(), "arcbase-cli-link-"));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await symlink(outside, join(workspace, ".arcbase"), process.platform === "win32" ? "junction" : "dir");
+  const install = run(["install", "coding"], { workspace });
+  assert.equal(await install.result, 1);
+  assert.match(install.stderr.join("\n"), /Expected a real directory/);
+  assert.deepEqual(await readdir(outside), []);
+});
 
 function backends(workspace, { failBuild = false, createFile = false } = {}) {
   const commands = [];
@@ -141,11 +214,24 @@ function backends(workspace, { failBuild = false, createFile = false } = {}) {
   };
 }
 
-test("arcbase run edits once, passes required checks, and prints an applyable agent-only patch", async t => {
-  const { workspace, git } = await fixture(t);
+test("install and run use the local harness to verify one edit and return an agent-only patch", async t => {
+  const { workspace, git } = await fixture(t, false);
+  const install = run(["install", "coding"], { workspace });
+  assert.equal(await install.result, 0, install.stderr.join("\n"));
+  const domain = join(installedPath(workspace), "domain.yaml");
+  const original = await readFile(domain, "utf8");
+  const localPrinciple = "Preserve the installed harness test marker.";
+  await writeFile(domain, original.replace(/principles:\r?\n/, "principles:\n  - " + localPrinciple + "\n"));
   const scripted = backends(workspace);
+  const provider = {
+    ...scripted.provider,
+    async generate(request) {
+      assert.ok(request.instructions.includes(localPrinciple));
+      return scripted.provider.generate(request);
+    },
+  };
   const { result, stdout, stderr } = run(["run", "coding", "--task", task], {
-    workspace, configure: async () => scripted, requestApproval: approveVerification,
+    workspace, configure: async () => ({ provider, sandbox: scripted.sandbox }), requestApproval: approveVerification,
   });
   assert.equal(await result, 0, stderr.join("\n"));
   assert.equal(scripted.turns, 2);
@@ -161,6 +247,9 @@ test("arcbase run edits once, passes required checks, and prints an applyable ag
   const patchFile = join(workspace, "review.patch");
   await writeFile(patchFile, patch);
   git("apply", "--check", patchFile);
+  git("apply", patchFile);
+  assert.equal(await readFile(join(workspace, "settings.json"), "utf8"), changed);
+  assert.equal(await readFile(join(workspace, "local.txt"), "utf8"), "Existing untracked file\n");
 });
 
 test("arcbase run returns a patch that can create a new file", async t => {

@@ -1,15 +1,15 @@
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { loadHarness } from "@arcbase/registry";
 import {
   createSession, createTaskWorktree, createVerifiedPatch, runAgentLoop,
   type CommandSandbox, type ModelProvider, type RequestApproval, type TaskWorktree,
 } from "@arcbase/runtime";
+import { CodingInstallationError, installCoding, loadInstalledCoding } from "./install.js";
 
-const registry = fileURLToPath(new URL("../../../registry/", import.meta.url));
-const usage = `Usage: arcbase run coding --task "Describe the change"
+const usage = `Usage: arcbase install coding
+       arcbase run coding --task "Describe the change"
 
-Run from the root of a Git repository with at least one commit.
+Run both commands from the root of a Git repository. Running a task requires a commit.
+Install places the bundled coding harness in .arcbase/harness/coding.
 The unified patch goes to stdout. Verification and the review worktree path go to stderr.
 
 Configuration:
@@ -46,11 +46,14 @@ function parseCommand(args: readonly string[]) {
       options: { task: { type: "string" }, help: { type: "boolean", short: "h" } },
       allowPositionals: true,
     });
-    const coding = positionals[0] === "run" && positionals[1] === "coding" && positionals.length === 2;
-    if (values.help && !values.task && (coding || positionals.length === 0 ||
-        positionals.length === 1 && positionals[0] === "run")) return { kind: "help" } as const;
+    const [verb, harness] = positionals;
+    const supported = verb === "run" || verb === "install";
+    const coding = supported && harness === "coding" && positionals.length === 2;
+    if (values.help && values.task === undefined && (coding || positionals.length === 0 ||
+        positionals.length === 1 && supported)) return { kind: "help" } as const;
+    if (coding && verb === "install" && values.task === undefined && !values.help) return { kind: "install" } as const;
     const task = values.task?.trim();
-    if (coding && task && !values.help) return { kind: "run", task } as const;
+    if (coding && verb === "run" && task && !values.help) return { kind: "run", task } as const;
   } catch {}
   return { kind: "invalid" } as const;
 }
@@ -63,13 +66,30 @@ export async function runCli(args: readonly string[], options: RunOptions): Prom
     return 0;
   }
   if (command.kind === "invalid") {
-    info('Expected arcbase run coding --task "Describe the change". Use --help for configuration.');
+    info('Expected arcbase install coding or arcbase run coding --task "Describe the change". Use --help for configuration.');
     return 2;
   }
+  if (signal.aborted) {
+    info("Task cancelled.");
+    return 130;
+  }
+  if (command.kind === "install") {
+    try {
+      const { version, installed } = await installCoding(options.workspace, signal);
+      info(installed ? `Installed coding ${version} in .arcbase/harness/coding.` : `Coding ${version} is already installed.`);
+      return 0;
+    } catch (error) {
+      info(signal.aborted ? "Installation cancelled." : error instanceof CodingInstallationError ? error.message :
+        "Could not install the coding harness.");
+      return signal.aborted ? 130 : 1;
+    }
+  }
 
-  const harness = await loadHarness(registry, "harness/coding");
-  if (!harness.success) {
-    info(`Could not load the coding harness (${harness.error.code}).`);
+  let harness;
+  try {
+    harness = await loadInstalledCoding(options.workspace);
+  } catch (error) {
+    info(error instanceof CodingInstallationError ? error.message : "Could not read the installed coding harness.");
     return 1;
   }
 
@@ -82,7 +102,7 @@ export async function runCli(args: readonly string[], options: RunOptions): Prom
     return signal.aborted ? 130 : 1;
   }
 
-  const created = createSession(harness.data, "implement", {
+  const created = createSession(harness, "implement", {
     capabilities: new Set(["tool-calling", "sandbox", "policy-enforcement", "verification", "prompt-caching"]),
     isReadOnlyTool: () => false,
   });

@@ -13,7 +13,7 @@
   <a href="#how-it-works">How it works</a> ·
   <a href="#development">Development</a> ·
   <a href="SECURITY.md">Security</a> ·
-  <a href="docs/arcbase%20docs.pdf">Technical paper</a>
+  <a href="docs/arcbase%20docs.pdf">Documentation</a>
 </p>
 
 # arcbase

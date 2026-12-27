@@ -1,6 +1,14 @@
 import { createInterface } from "node:readline/promises";
-import { createDockerSandbox, createGeminiProvider, createOpenAIProvider, type RequestApproval } from "@arcbase/runtime";
+import {
+  createAnthropicProvider, createDockerSandbox, createGeminiProvider, createOpenAIProvider, type RequestApproval,
+} from "@arcbase/runtime";
 import { runCli, RunConfigurationError } from "./run.js";
+
+const providers = {
+  openai: { create: createOpenAIProvider, key: "OPENAI_API_KEY" },
+  gemini: { create: createGeminiProvider, key: "GEMINI_API_KEY" },
+  anthropic: { create: createAnthropicProvider, key: "ANTHROPIC_API_KEY" },
+};
 
 function terminalText(text: string) {
   return text.replaceAll("\r\n", "\n").replace(
@@ -52,13 +60,12 @@ try {
     requestApproval,
     async configure() {
       const providerName = process.env.ARCBASE_PROVIDER?.trim() || "openai";
-      if (providerName !== "openai" && providerName !== "gemini") {
-        throw new RunConfigurationError("Set ARCBASE_PROVIDER to openai or gemini.");
+      if (providerName !== "openai" && providerName !== "gemini" && providerName !== "anthropic") {
+        throw new RunConfigurationError("Set ARCBASE_PROVIDER to openai, gemini, or anthropic.");
       }
-      const gemini = providerName === "gemini";
-      const createProvider = gemini ? createGeminiProvider : createOpenAIProvider;
+      const { create: createProvider, key } = providers[providerName];
       const modelOptions = {
-        apiKey: required(gemini ? "GEMINI_API_KEY" : "OPENAI_API_KEY"),
+        apiKey: required(key),
         model: required("ARCBASE_MODEL"),
         pricing: {
           maxInputUsdPerMillion: rate("ARCBASE_INPUT_USD_PER_MILLION"),

@@ -62,6 +62,8 @@ npm install --global ./dist/arcbase-cli-0.1.0.tgz
 
 ### Configure a model and verification image
 
+Run `arcbase --help` for the provider settings. For Claude, set `ARCBASE_PROVIDER=anthropic` and use the exact Claude model ID and `ANTHROPIC_API_KEY`. Claude preflight uses Anthropic's token estimate with a reserve for variation. arcbase reconciles the reported usage after each turn.
+
 Use a local Linux image with Node.js at `/usr/local/bin/node`, pnpm on the image’s `PATH`, and the tooling your project’s verification scripts need. The prerelease kit includes an example Dockerfile for its dependency-free smoke project. Run the build from the directory containing your verification Dockerfile.
 
 ```sh
@@ -86,7 +88,7 @@ The bundled harness expects `pnpm typecheck`, `pnpm build`, and `pnpm test` in t
 flowchart LR
     Install["arcbase install coding"] --> Harness["Installed harness"]
     Harness --> Run["arcbase run coding"]
-    Run --> Model["Gemini or OpenAI"]
+    Run --> Model["Gemini, OpenAI, or Claude"]
     Run --> Worktree["Temporary Git worktree"]
     Worktree --> Verify["Docker checks and Git diff check"]
     Verify -->|Required checks pass| Patch["Verified patch"]

@@ -22,7 +22,7 @@ Required checks must pass for the current workspace snapshot before arcbase retu
 
 | Data | Where it goes |
 | --- | --- |
-| Task, selected project context, tool definitions, and selected tool results | The configured Gemini or OpenAI API during a live run |
+| Task, selected project context, tool definitions, and selected tool results | The configured Gemini, OpenAI, or Anthropic API during a live run |
 | Provider API key | From the process environment to the configured provider’s authentication header |
 | Project snapshots and verification output | The local Docker engine and arcbase runtime |
 | Task files and checkpoints | Local worktree and runtime state used for review and recovery |

@@ -12,7 +12,8 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#development">Development</a> ·
-  <a href="SECURITY.md">Security</a>
+  <a href="SECURITY.md">Security</a> ·
+  <a href="docs/arcbase%20docs.pdf">Technical paper</a>
 </p>
 
 # arcbase

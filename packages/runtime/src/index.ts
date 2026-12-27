@@ -8,6 +8,9 @@ export type { MemoryConflictResolution, MemoryWriteReview, SessionMemory, Sessio
 export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
 export type { PromptCachePrefix } from "./prompt-cache.js";
+export { runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
+export { createOpenAIProvider, type OpenAIProviderOptions } from "./model/openai.js";
+export type { ModelIncompleteReason, ModelPricing, ModelProvider, ModelProviderResult, ModelReply, ModelRequest, ModelToolCall } from "./model/provider.js";
 export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
 export type { CompactionOptions, ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
 export type { HistorySummary, HistorySummarizer, MemoryCandidate, SummaryExcerpt, SummarySlot } from "./compaction.js";

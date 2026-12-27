@@ -24,6 +24,7 @@ const descriptions = new WeakMap<ToolHandler, DescribeTool>();
 const issued = new WeakMap<ContextPart, {
   readonly workspace: ToolWorkspace;
   readonly tokens: number;
+  readonly definitions: readonly ToolDefinition[];
   readonly isCurrent: (task: HarnessSession["task"]) => boolean;
 }>();
 
@@ -106,6 +107,7 @@ export function assembleToolDefinitions(
   issued.set(data, {
     workspace,
     tokens,
+    definitions,
     isCurrent: task => session.task === task && resolveWorkspace() === workspace &&
       definitions.every(({ name }, i) => handlers.get(name) === bound[i]) &&
       JSON.stringify(available()) === text,

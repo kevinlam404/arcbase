@@ -4,6 +4,7 @@ interface TaskActivity {
   active: number;
   readonly pending: boolean;
   completion?: object;
+  modelTurn?: true;
   finish(): void;
 }
 

@@ -160,7 +160,7 @@ export function createToolExecutor(
 
   async function executeTool(toolId: string, input: unknown): Promise<ToolResult> {
     const activity = taskActivity(session.task);
-    if (activity.completion && activity.completion !== handlers) {
+    if (activity.modelTurn || (activity.completion && activity.completion !== handlers)) {
       return recordToolResult(session.task, workspace ?? unbound, toolId, { success: false, error: "TASK_BUSY" });
     }
     activity.active++;

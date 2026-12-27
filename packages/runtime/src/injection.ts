@@ -2,6 +2,7 @@ import type { ContextIntegrityPolicy, ContextSource } from "@arcbase/core";
 import type { ContextPart } from "./context.js";
 import type { ToolResult, ToolWorkspace } from "./execution.js";
 import type { HarnessSession } from "./session.js";
+import { containsCredential } from "./sensitive-data.js";
 import type { StopReason } from "./task.js";
 
 export interface ContextReference {
@@ -93,11 +94,9 @@ function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-const credentials = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bbearer\s+[\w.~+/=-]+|\b(?:password|passwd|api[_-]?key|access[_-]?token|client[_-]?secret|authorization)\\*["']?\s*[:=]\s*["']?[^\s"',}]+/i;
-
 export function taskTextError(text: string, filterSensitiveData: boolean) {
   if (!hasText(text)) return "INVALID_CONTEXT";
-  if (filterSensitiveData && credentials.test(text)) return "SENSITIVE_CONTEXT";
+  if (filterSensitiveData && containsCredential(text)) return "SENSITIVE_CONTEXT";
 }
 
 export function injectContext(
@@ -123,10 +122,10 @@ export function injectContext(
     if (!integrity.filterSensitiveData) return JSON.stringify(value);
     let sensitive = false;
     const text = JSON.stringify(value, (key, field: unknown) => {
-      sensitive ||= credentials.test(key) || (typeof field === "string" && credentials.test(field));
+      sensitive ||= containsCredential(key) || (typeof field === "string" && containsCredential(field));
       return field;
     });
-    return sensitive || credentials.test(text) ? undefined : text;
+    return sensitive || containsCredential(text) ? undefined : text;
   }
   const origins = new Map<string, Set<string>>();
   const callIds = new Set<string>();

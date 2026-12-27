@@ -82,7 +82,7 @@ export async function completeTask(
   }
   const stopped = task.stopReason();
   if (stopped) return blocked(stopped);
-  if (activity.active || activity.pending || activity.completion) return blocked("TASK_BUSY");
+  if (activity.active || activity.pending || activity.completion || activity.modelTurn) return blocked("TASK_BUSY");
   if (session.readOnly || !isDeepStrictEqual(checks, session.harness.verification?.checks)) {
     return blocked("POLICY_DENIED");
   }

@@ -70,6 +70,7 @@ interface ContextPlan {
 
 export type ContextReservation = BudgetFailure | (ContextPlan & {
   settle(usage: TokenUsage): void;
+  chargeUnconfirmed(inputTokens: number): void;
   release(): void;
 });
 
@@ -125,17 +126,20 @@ export function createContextBudget(
   const activity = taskActivity(task);
   let usedInput = 0;
   let usedOutput = 0;
+  let unconfirmedInput = 0;
+  let unconfirmedOutput = 0;
   let cachedInput = 0;
   let cacheReportedInput = 0;
   let pending: TokenUsage | undefined;
 
   function inputCapacity() {
     if (pending) return { success: false, error: "TASK_BUSY" } as const;
-    const output = Math.min(reservedOutputTokens, maxOutputTokens - usedOutput);
+    const output = Math.min(reservedOutputTokens, maxOutputTokens - usedOutput - unconfirmedOutput);
     if (output <= 0) return { success: false, error: "OUTPUT_LIMIT" } as const;
-    if (usedInput >= maxInputTokens) return { success: false, error: "INPUT_LIMIT" } as const;
+    const remainingInput = maxInputTokens - usedInput - unconfirmedInput;
+    if (remainingInput <= 0) return { success: false, error: "INPUT_LIMIT" } as const;
     const window = maxContextTokens - output;
-    const available = Math.min(window, maxInputTokens - usedInput);
+    const available = Math.min(window, remainingInput);
     const exhausted = available < window ? "INPUT_LIMIT" : "CONTEXT_LIMIT";
     return { success: true, output, window, available, exhausted } as const;
   }
@@ -416,9 +420,19 @@ export function createContextBudget(
     return Object.freeze({
       ...plan,
       release,
+      chargeUnconfirmed(inputTokens: number) {
+        if (!validCount(inputTokens) || inputTokens > plan.inputTokens + plan.remainingContextTokens ||
+            inputTokens > maxInputTokens - usedInput - unconfirmedInput) {
+          throw new RangeError("Unconfirmed input must fit within the reservation's input allowance.");
+        }
+        release();
+        unconfirmedInput += inputTokens;
+        unconfirmedOutput += reservation.outputTokens;
+      },
       settle({ inputTokens, outputTokens, cachedInputTokens }: TokenUsage) {
         if (!validCount(inputTokens) || !validCount(outputTokens) ||
-            !validCount(usedInput + inputTokens) || !validCount(usedOutput + outputTokens)) {
+            !validCount(usedInput + unconfirmedInput + inputTokens) ||
+            !validCount(usedOutput + unconfirmedOutput + outputTokens)) {
           throw new RangeError("Expected nonnegative safe integer token usage.");
         }
         if (cachedInputTokens !== undefined && (!validCount(cachedInputTokens) || cachedInputTokens > inputTokens)) {
@@ -486,11 +500,12 @@ export function createContextBudget(
     get usage() {
       return Object.freeze({
         inputTokens: usedInput, outputTokens: usedOutput,
+        unconfirmedInputTokens: unconfirmedInput, unconfirmedOutputTokens: unconfirmedOutput,
         cachedInputTokens: cachedInput, cacheReportedInputTokens: cacheReportedInput,
         reservedInputTokens: pending?.inputTokens ?? 0,
         reservedOutputTokens: pending?.outputTokens ?? 0,
-        remainingInputTokens: Math.max(0, maxInputTokens - usedInput - (pending?.inputTokens ?? 0)),
-        remainingOutputTokens: Math.max(0, maxOutputTokens - usedOutput - (pending?.outputTokens ?? 0)),
+        remainingInputTokens: Math.max(0, maxInputTokens - usedInput - unconfirmedInput - (pending?.inputTokens ?? 0)),
+        remainingOutputTokens: Math.max(0, maxOutputTokens - usedOutput - unconfirmedOutput - (pending?.outputTokens ?? 0)),
       });
     },
   });

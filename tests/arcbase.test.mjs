@@ -8,7 +8,7 @@ import { discoverHarnesses, loadHarness } from "../packages/registry/dist/index.
 import { parseYaml, validateHarnessManifest } from "../packages/validator/dist/index.js";
 import {
   completeTask, createCommandTool, createDockerSandbox, createFileTools,
-  createSession, createTaskWorktree, createToolExecutor,
+  createOpenAIProvider, createSession, createTaskWorktree, createToolExecutor, runModelTurn,
 } from "../packages/runtime/dist/index.js";
 
 const loaded = await loadHarness("registry", "harness/coding");
@@ -43,7 +43,8 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   git("init", "-q");
   await writeFile(join(root, "demo.ts"), "original");
   await writeFile(join(root, ".env"), "private");
-  git("add", "demo.ts");
+  await writeFile(join(root, "fixture.txt"), "Fixture value\n" + "AIza" + "x".repeat(35));
+  git("add", "demo.ts", "fixture.txt");
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
 
   const support = {
@@ -166,6 +167,72 @@ test("required Git inspection uses the approved worktree snapshot and never disp
   assert.equal(JSON.parse(recalledSlot.text).text, objective.content);
   assert.equal(nextPrompt.promptCache.partCount, 2);
   nextPrompt.release();
+
+  const provider = createOpenAIProvider({
+    apiKey: "fixture-key",
+    model: "fixture-model",
+    pricing: { maxInputUsdPerMillion: 1, maxOutputUsdPerMillion: 2 },
+    async fetch(url, init) {
+      const body = JSON.parse(init.body);
+      assert.ok(body.input.some(item => item.content.includes(objective.content)));
+      assert.ok(body.tools.some(tool => tool.name === "read"));
+      assert.ok(!body.tools.find(tool => tool.name === "bash").parameters.properties.command.enum.includes("git.push"));
+      if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 2000 });
+      assert.equal((await run("read", { path: "new.ts" })).error, "TASK_BUSY");
+      assert.equal((await completeTask(session, tree, sandbox, approve)).error, "TASK_BUSY");
+      assert.equal(body.prompt_cache_key, plan.promptCache.key);
+      assert.equal(body.service_tier, "default");
+      return Response.json({
+        model: "fixture-model",
+        service_tier: "default",
+        status: "completed",
+        output: [{ type: "function_call", call_id: "read-export", name: "read", arguments: '{"path":"new.ts"}' }],
+        usage: {
+          input_tokens: 2000, output_tokens: 20,
+          input_tokens_details: { cached_tokens: plan.promptCache.estimatedTokens },
+        },
+      });
+    },
+  });
+  const callsBeforeTurn = session.usage.toolCalls;
+  const turn = await runModelTurn(session, run, provider, { task: "Read the new export before verification" });
+  assert.equal(turn.success, true);
+  assert.equal(session.usage.toolCalls, callsBeforeTurn);
+  const [requested] = turn.data.toolCalls;
+  assert.equal(requested.id, "read-export");
+  assert.equal((await run(requested.name, requested.arguments)).data, content);
+  assert.equal(session.context.usage.cachedInputTokens, 3 * plan.promptCache.estimatedTokens);
+
+  const sensitiveRead = await run("read", { path: "fixture.txt" });
+  assert.equal(sensitiveRead.success, true);
+  let contacted = false;
+  const rejected = await runModelTurn(session, run, {
+    pricing: { maxInputUsdPerMillion: 1, maxOutputUsdPerMillion: 2 },
+    async countInputTokens() { contacted = true; return 2000; },
+    async generate() { contacted = true; throw new Error("Sensitive input reached the provider"); },
+  }, {
+    task: "Inspect the fixture",
+    history: [{ role: "tool", sourceId: "recent-tool-results", callId: "inspect-fixture", result: sensitiveRead }],
+  });
+  assert.equal(rejected.error, "SENSITIVE_CONTEXT");
+  assert.equal(contacted, false);
+
+  const unexpectedTier = createOpenAIProvider({
+    apiKey: "fixture-key",
+    model: "fixture-model",
+    pricing: { maxInputUsdPerMillion: 1, maxOutputUsdPerMillion: 2 },
+    async fetch(url) {
+      if (url.endsWith("/input_tokens")) return Response.json({ input_tokens: 2000 });
+      return Response.json({
+        model: "fixture-model", service_tier: "priority", status: "completed", output: [],
+        usage: { input_tokens: 2000, output_tokens: 20 },
+      });
+    },
+  });
+  const beforeMismatch = session.context.usage.inputTokens;
+  assert.equal((await runModelTurn(session, run, unexpectedTier, { task: "Review the export" })).error, "PROVIDER_BILLING_MISMATCH");
+  assert.equal(session.context.usage.inputTokens, beforeMismatch + 2000);
+  assert.equal((await runModelTurn(session, run, provider, { task: "Review the export" })).error, "PROVIDER_BILLING_MISMATCH");
 
   const blocked = await completeTask(session, tree, sandbox, approve);
   assert.deepEqual(blocked.blockers, ["tests"]);

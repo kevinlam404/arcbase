@@ -33,7 +33,11 @@ interface ModelLedger {
   billingMismatch?: true;
 }
 
-const ledgers = new WeakMap<HarnessSession["task"], ModelLedger>();
+const ledgers = new WeakMap<object, ModelLedger>();
+
+export function modelTurnsUsed(session: HarnessSession) {
+  return ledgers.get(taskActivity(session.task).budgetOwner)?.turns ?? 0;
+}
 
 function validReply(reply: ModelReply, request: ModelRequest) {
   if (!reply || typeof reply.text !== "string" || !Array.isArray(reply.toolCalls)) return false;
@@ -64,10 +68,10 @@ export async function runModelTurn(
   }
   activity.modelTurn = true;
   try {
-    let ledger = ledgers.get(task);
+    let ledger = ledgers.get(activity.budgetOwner);
     if (!ledger) {
       ledger = { turns: 0, cost: 0n };
-      ledgers.set(task, ledger);
+      ledgers.set(activity.budgetOwner, ledger);
     }
     return await performModelTurn(session, executor, provider, input, ledger);
   } finally {

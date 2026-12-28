@@ -89,6 +89,18 @@ function validCount(value: number) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
+interface TokenLedger {
+  usedInput: number;
+  usedOutput: number;
+  unconfirmedInput: number;
+  unconfirmedOutput: number;
+  cachedInput: number;
+  cacheReportedInput: number;
+  pending?: TokenUsage;
+}
+
+const tokenLedgers = new WeakMap<object, TokenLedger>();
+
 export function createContextBudget(
   harness: LoadedHarness,
   task: ReturnType<typeof createTask>,
@@ -124,19 +136,16 @@ export function createContextBudget(
   const priority = [...sources.values()].sort((a, b) =>
     Number(b.required) - Number(a.required) || b.priority - a.priority);
   const activity = taskActivity(task);
-  let usedInput = 0;
-  let usedOutput = 0;
-  let unconfirmedInput = 0;
-  let unconfirmedOutput = 0;
-  let cachedInput = 0;
-  let cacheReportedInput = 0;
-  let pending: TokenUsage | undefined;
+  const ledger: TokenLedger = tokenLedgers.get(activity.budgetOwner) ?? {
+    usedInput: 0, usedOutput: 0, unconfirmedInput: 0, unconfirmedOutput: 0, cachedInput: 0, cacheReportedInput: 0,
+  };
+  tokenLedgers.set(activity.budgetOwner, ledger);
 
   function inputCapacity() {
-    if (pending) return { success: false, error: "TASK_BUSY" } as const;
-    const output = Math.min(reservedOutputTokens, maxOutputTokens - usedOutput - unconfirmedOutput);
+    if (ledger.pending) return { success: false, error: "TASK_BUSY" } as const;
+    const output = Math.min(reservedOutputTokens, maxOutputTokens - ledger.usedOutput - ledger.unconfirmedOutput);
     if (output <= 0) return { success: false, error: "OUTPUT_LIMIT" } as const;
-    const remainingInput = maxInputTokens - usedInput - unconfirmedInput;
+    const remainingInput = maxInputTokens - ledger.usedInput - ledger.unconfirmedInput;
     if (remainingInput <= 0) return { success: false, error: "INPUT_LIMIT" } as const;
     const window = maxContextTokens - output;
     const available = Math.min(window, remainingInput);
@@ -449,10 +458,10 @@ export function createContextBudget(
     if (interrupted) return { success: false, error: interrupted };
     if (!plan.success) return plan;
     const reservation = { inputTokens: plan.inputTokens, outputTokens: plan.maxOutputTokens };
-    pending = reservation;
+    ledger.pending = reservation;
     function release() {
-      if (pending !== reservation) throw new Error("Context reservation already closed.");
-      pending = undefined;
+      if (ledger.pending !== reservation) throw new Error("Context reservation already closed.");
+      delete ledger.pending;
       activity.active--;
     }
     return Object.freeze({
@@ -460,17 +469,17 @@ export function createContextBudget(
       release,
       chargeUnconfirmed(inputTokens: number) {
         if (!validCount(inputTokens) || inputTokens > plan.inputTokens + plan.remainingContextTokens ||
-            inputTokens > maxInputTokens - usedInput - unconfirmedInput) {
+            inputTokens > maxInputTokens - ledger.usedInput - ledger.unconfirmedInput) {
           throw new RangeError("Unconfirmed input must fit within the reservation's input allowance.");
         }
         release();
-        unconfirmedInput += inputTokens;
-        unconfirmedOutput += reservation.outputTokens;
+        ledger.unconfirmedInput += inputTokens;
+        ledger.unconfirmedOutput += reservation.outputTokens;
       },
       settle({ inputTokens, outputTokens, cachedInputTokens }: TokenUsage) {
         if (!validCount(inputTokens) || !validCount(outputTokens) ||
-            !validCount(usedInput + unconfirmedInput + inputTokens) ||
-            !validCount(usedOutput + unconfirmedOutput + outputTokens)) {
+            !validCount(ledger.usedInput + ledger.unconfirmedInput + inputTokens) ||
+            !validCount(ledger.usedOutput + ledger.unconfirmedOutput + outputTokens)) {
           throw new RangeError("Expected nonnegative safe integer token usage.");
         }
         if (cachedInputTokens !== undefined && (!validCount(cachedInputTokens) || cachedInputTokens > inputTokens)) {
@@ -478,11 +487,11 @@ export function createContextBudget(
         }
         release();
         compactionRequested = false;
-        usedInput += inputTokens;
-        usedOutput += outputTokens;
+        ledger.usedInput += inputTokens;
+        ledger.usedOutput += outputTokens;
         if (cachedInputTokens !== undefined) {
-          cachedInput += cachedInputTokens;
-          cacheReportedInput += inputTokens;
+          ledger.cachedInput += cachedInputTokens;
+          ledger.cacheReportedInput += inputTokens;
         }
         memory?.record(plan.summaries);
       },
@@ -495,7 +504,7 @@ export function createContextBudget(
     try {
       return commit(draft.finish());
     } finally {
-      if (!pending) activity.active--;
+      if (!ledger.pending) activity.active--;
     }
   }
 
@@ -513,7 +522,7 @@ export function createContextBudget(
     } catch {
       return { success: false, error: task.stopReason() ?? "COMPACTION_FAILED" };
     } finally {
-      if (!pending) activity.active--;
+      if (!ledger.pending) activity.active--;
     }
   }
 
@@ -529,13 +538,14 @@ export function createContextBudget(
     inject: (input: DynamicContextInput) => injectContext(task, sources, integrity, input, memory?.contextParts),
     canCompact,
     requestCompaction() {
-      if (!canCompact || task.stopReason() || pending || activity.completion) return false;
+      if (!canCompact || task.stopReason() || ledger.pending || activity.completion) return false;
       compactionRequested = true;
       return true;
     },
     compact,
     reserve,
     get usage() {
+      const { usedInput, usedOutput, unconfirmedInput, unconfirmedOutput, cachedInput, cacheReportedInput, pending } = ledger;
       return Object.freeze({
         inputTokens: usedInput, outputTokens: usedOutput,
         unconfirmedInputTokens: unconfirmedInput, unconfirmedOutputTokens: unconfirmedOutput,

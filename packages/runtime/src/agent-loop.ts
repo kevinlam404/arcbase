@@ -10,6 +10,7 @@ import { taskActivity } from "./task.js";
 import { createCommandTool } from "./tools/command.js";
 import { createContextCompactTool } from "./tools/context-compact.js";
 import { createContextSearchTool } from "./tools/context-search.js";
+import { createDelegateTool } from "./tools/delegate.js";
 import { createFileTools } from "./tools/filesystem.js";
 import type { CommandSandbox } from "./tools/sandbox.js";
 import { ownsCompletion, type TaskWorktree } from "./worktree.js";
@@ -24,22 +25,29 @@ export interface AgentLoopOptions {
 type FailedTurn = Extract<ModelTurnResult, { success: false }>;
 type AgentError = FailedTurn["error"] | ToolError | "VERIFICATION_REQUIRED" | "MODEL_REFUSED" | "MODEL_INCOMPLETE";
 
+interface ConversationSuccess {
+  readonly success: true;
+  readonly text: string;
+  readonly turns: number;
+  readonly summaries: readonly HistorySummary[];
+}
+
+interface ConversationFailure {
+  readonly success: false;
+  readonly error: AgentError;
+  readonly turns: number;
+  readonly summaries: readonly HistorySummary[];
+  readonly incompleteReason?: ModelIncompleteReason;
+}
+
 export type AgentLoopResult =
-  | {
-      readonly success: true;
-      readonly text: string;
-      readonly turns: number;
-      readonly summaries: readonly HistorySummary[];
-      readonly verification: Extract<CompletionResult, { success: true }>;
-    }
-  | {
-      readonly success: false;
-      readonly error: AgentError;
-      readonly turns: number;
-      readonly summaries: readonly HistorySummary[];
-      readonly verification?: Extract<CompletionResult, { success: false }>;
-      readonly incompleteReason?: ModelIncompleteReason;
-    };
+  | (ConversationSuccess & { readonly verification: Extract<CompletionResult, { success: true }> })
+  | (ConversationFailure & { readonly verification?: Extract<CompletionResult, { success: false }> });
+
+type FinishConversation<T> =
+  | { kind: "complete"; details: T }
+  | { kind: "retry"; feedback: string }
+  | { kind: "blocked"; error: AgentError };
 
 const terminalToolErrors = new Set<ToolError>([
   "TASK_TIMEOUT", "TASK_CANCELLED", "TASK_COMPLETED", "TASK_BUSY", "WORKTREE_CONFLICT",
@@ -84,21 +92,44 @@ export async function runAgentLoop(
   input: ModelTurnInput,
   options: AgentLoopOptions = {},
 ): Promise<AgentLoopResult> {
+  let failure: Extract<CompletionResult, { success: false }> | undefined;
+  const result = await runConversation(session, worktree, provider, input, options, async () => {
+    const verification = await completeTask(session, worktree, options.sandbox, options.requestApproval);
+    if (verification.success) return { kind: "complete", details: { verification } };
+    failure = verification;
+    if (verification.error !== "VERIFICATION_REQUIRED") return { kind: "blocked", error: verification.error };
+    if (verification.results.some(check => verification.blockers.includes(check.id) &&
+        "error" in check && check.error === "SANDBOX_UNAVAILABLE")) {
+      return { kind: "blocked", error: "SANDBOX_UNAVAILABLE" };
+    }
+    return { kind: "retry", feedback: verificationFeedback(verification) };
+  }, false);
+  return result.success || !failure ? result : { ...result, verification: failure };
+}
+
+async function runConversation<T extends object>(
+  session: HarnessSession,
+  worktree: TaskWorktree,
+  provider: ModelProvider,
+  input: ModelTurnInput,
+  options: AgentLoopOptions,
+  finish: () => Promise<FinishConversation<T>>,
+  exploring: boolean,
+): Promise<(ConversationSuccess & T) | ConversationFailure> {
   const { task } = session;
   const activity = taskActivity(task);
   let turns = 0;
   const summaries: HistorySummary[] = [];
-  let failure: Extract<CompletionResult, { success: false }> | undefined;
-  const blocked = (error: AgentError, incompleteReason?: ModelIncompleteReason): AgentLoopResult => ({
+  const blocked = (error: AgentError, incompleteReason?: ModelIncompleteReason): ConversationFailure => ({
     success: false, error, turns, summaries: Object.freeze(summaries),
-    ...(failure && { verification: failure }), ...(incompleteReason && { incompleteReason }),
+    ...(incompleteReason && { incompleteReason }),
   });
 
   const stopped = task.stopReason();
   if (stopped) return blocked(stopped);
   if (activity.agentLoop || activity.active || activity.pending || activity.completion || activity.modelTurn) return blocked("TASK_BUSY");
-  if (session.readOnly) return blocked("POLICY_DENIED");
-  if (!ownsCompletion(session, worktree)) return blocked("WORKTREE_CONFLICT");
+  if (session.readOnly !== exploring || exploring !== (activity.budgetOwner !== task)) return blocked("POLICY_DENIED");
+  if (!exploring && !ownsCompletion(session, worktree)) return blocked("WORKTREE_CONFLICT");
   if (!input || (input.history !== undefined && !Array.isArray(input.history))) return blocked("INVALID_CONTEXT");
 
   const historySources = session.harness.context.sources.filter(source => source.layer === "history");
@@ -116,10 +147,19 @@ export async function runAgentLoop(
   activity.agentLoop = true;
   try {
     const handlers = await createFileTools(session, worktree);
-    handlers.set("bash", createCommandTool(session, worktree, sandbox));
-    handlers.set("test", createCommandTool(session, worktree, sandbox, "test"));
-    handlers.set("context_search", createContextSearchTool(session));
-    handlers.set("context_compact", createContextCompactTool(session));
+    if (!exploring) {
+      handlers.set("bash", createCommandTool(session, worktree, sandbox));
+      handlers.set("test", createCommandTool(session, worktree, sandbox, "test"));
+      handlers.set("context_search", createContextSearchTool(session));
+      handlers.set("context_compact", createContextCompactTool(session));
+      if (session.tools.some(tool => tool.id === "delegate" && tool.enabled)) {
+        handlers.set("delegate", createDelegateTool(session, worktree, (child, assignment) =>
+          runConversation(child, worktree, provider, { task: assignment }, {}, async () => {
+            taskActivity(child.task).finish();
+            return { kind: "complete", details: {} };
+          }, true)));
+      }
+    }
     const execute = createToolExecutor(session, handlers, requestApproval);
 
     while (true) {
@@ -149,15 +189,12 @@ export async function runAgentLoop(
         continue;
       }
 
-      const verification = await completeTask(session, worktree, sandbox, requestApproval);
-      if (verification.success) {
-        return { success: true, text, turns, summaries: Object.freeze(summaries), verification };
+      const completion = await finish();
+      if (completion.kind === "complete") {
+        return { success: true, text, turns, summaries: Object.freeze(summaries), ...completion.details };
       }
-      failure = verification;
-      if (verification.error !== "VERIFICATION_REQUIRED") return blocked(verification.error);
-      if (verification.results.some(result => verification.blockers.includes(result.id) &&
-          "error" in result && result.error === "SANDBOX_UNAVAILABLE")) return blocked("SANDBOX_UNAVAILABLE");
-      history.push({ sourceId: messageSource, role: "assistant", text: verificationFeedback(verification) });
+      if (completion.kind === "blocked") return blocked(completion.error);
+      history.push({ sourceId: messageSource, role: "assistant", text: completion.feedback });
     }
   } catch {
     return blocked(task.stopReason() ?? "EXECUTION_FAILED");

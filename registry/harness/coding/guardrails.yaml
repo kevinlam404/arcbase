@@ -13,6 +13,12 @@ policies:
   - id: approved-tests
     target: { type: tool, id: test }
     effect: allow
+  - id: read-only-delegation
+    target: { type: tool, id: delegate }
+    effect: allow
+  - id: allow-explore
+    target: { type: action, id: agent.explore }
+    effect: allow
   - id: restricted-shell
     target: { type: tool, id: bash }
     effect: require-approval

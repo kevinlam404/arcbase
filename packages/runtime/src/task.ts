@@ -1,11 +1,13 @@
 export type StopReason = "TASK_TIMEOUT" | "TASK_CANCELLED" | "TASK_COMPLETED";
 
 interface TaskActivity {
+  readonly budgetOwner: object;
   active: number;
   readonly pending: boolean;
   completion?: object;
   modelTurn?: true;
   agentLoop?: true;
+  delegating?: true;
   finish(): void;
 }
 
@@ -17,7 +19,7 @@ export function taskActivity(task: object) {
   return activity;
 }
 
-export function createTask(timeoutMs: number) {
+export function createTask(timeoutMs: number, parentTask?: object) {
   const controller = new AbortController();
   const { signal } = controller;
   const deadline = performance.now() + timeoutMs;
@@ -91,6 +93,7 @@ export function createTask(timeoutMs: number) {
     },
   };
   activities.set(task, {
+    budgetOwner: parentTask ? taskActivity(parentTask).budgetOwner : task,
     active: 0,
     get pending() { return pending > 0; },
     finish() { stop("TASK_COMPLETED"); },

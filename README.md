@@ -108,6 +108,8 @@ flowchart LR
 
 The CLI validates the installed harness before configuring the model. The runtime limits the tools and commands the agent can use, prepares edits in the task worktree, and runs checks against the resulting snapshot. [Security policy](SECURITY.md)
 
+During a coding run, the agent can delegate a focused question to a read-only explorer. The explorer searches the task worktree and returns findings under the same task budget and deadline. The main agent makes the edits and runs verification.
+
 ## Development
 
 | Path | Responsibility |

@@ -11,3 +11,4 @@ tools:
   - { type: native, id: memory_read, group: context, enabled: true }
   - { type: native, id: memory_write, group: context, enabled: true }
   - { type: native, id: context_compact, group: context, enabled: true }
+  - { type: native, id: delegate, group: delegation, enabled: true }

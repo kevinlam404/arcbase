@@ -43,6 +43,7 @@ export interface HarnessSession {
 
 const checksBySession = new WeakMap<HarnessSession, readonly VerificationCheck[]>();
 const commandsBySession = new WeakMap<HarnessSession, Map<string, unknown>>();
+const capabilitiesBySession = new WeakMap<HarnessSession, ReadonlySet<string>>();
 
 export function matchesSessionCommand(session: HarnessSession, id: string, command: unknown) {
   const commands = commandsBySession.get(session);
@@ -59,6 +60,32 @@ export function createSession(
   harness: LoadedHarness,
   mode = harness.domain.defaultMode,
   support?: RuntimeSupport,
+): Result<HarnessSession, { error: SessionError }> {
+  return initializeSession(harness, mode, support);
+}
+
+export function createReadOnlyChildSession(
+  parent: HarnessSession,
+  harness: LoadedHarness,
+  mode: string,
+  isReadOnlyTool: RuntimeSupport["isReadOnlyTool"],
+): Result<HarnessSession, { error: SessionError }> {
+  const capabilities = capabilitiesBySession.get(parent);
+  if (!capabilities || parent.readOnly || harness.domain.modes[mode]?.readOnly !== true) {
+    return { success: false, error: { code: "UNSAFE_TOOL", message: "Delegation requires a read-only child mode." } };
+  }
+  return initializeSession(harness, mode, {
+    capabilities,
+    countTokens: parent.context.countTokens,
+    isReadOnlyTool,
+  }, parent);
+}
+
+function initializeSession(
+  harness: LoadedHarness,
+  mode: string,
+  support?: RuntimeSupport,
+  parent?: HarnessSession,
 ): Result<HarnessSession, { error: SessionError }> {
   const { modes } = harness.domain;
   const selected = Object.hasOwn(modes, mode) ? modes[mode] : undefined;
@@ -96,7 +123,8 @@ export function createSession(
   }
 
   const allowed = new Set(selected.tools);
-  const tools = harness.tools.filter(tool => tool.enabled && allowed.has(tool.id));
+  const parentTools = parent && new Set(parent.tools.filter(tool => tool.enabled && tool.type === "native").map(tool => tool.id));
+  const tools = harness.tools.filter(tool => tool.enabled && allowed.has(tool.id) && (!parentTools || parentTools.has(tool.id)));
 
   if (selected.readOnly) {
     const unsafe = tools.find(tool => support?.isReadOnlyTool(tool) !== true);
@@ -121,7 +149,7 @@ export function createSession(
     return { success: false, error: { code: "INVALID_SESSION_MEMORY", message: "Provide an absolute database path and a valid session ID." } };
   }
   const memory = memoryOptions === undefined ? undefined : createSessionMemory(harness, memoryOptions);
-  const task = createTask(harness.guardrails.resources.taskTimeoutMs);
+  const task = createTask(harness.guardrails.resources.taskTimeoutMs, parent?.task);
   const promptCaching = support?.capabilities.has("prompt-caching") &&
     (requires.capabilities.includes("prompt-caching") || requires.optionalCapabilities.includes("prompt-caching"));
   const assemble = createInstructionAssembler(harness, mode);
@@ -137,8 +165,9 @@ export function createSession(
     ),
     ...(memory && { memory: memory.api }),
     assembleSystemInstructions,
-    usage: { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
+    usage: parent?.usage ?? { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
+  capabilitiesBySession.set(session, new Set(support?.capabilities));
   checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));
   const execution = harness.guardrails.controls?.execution;
   if (execution && typeof execution === "object" && "allowedCommands" in execution && Array.isArray(execution.allowedCommands)) {

@@ -131,7 +131,18 @@ async function performModelTurn(
       if (cap === undefined || priorCost === undefined || !rates || !provider.countInputTokens) {
         return { success: false, error: "MODEL_COST_UNAVAILABLE" };
       }
-      if (priorCost + rates(0, request.maxOutputTokens) > cap) return { success: false, error: "COST_LIMIT" };
+      const billableLimit = provider.maxBillableTokensPerTurn;
+      let minimumCost = rates(0, request.maxOutputTokens);
+      if (billableLimit !== undefined) {
+        if (!Number.isSafeInteger(billableLimit) || billableLimit <= request.maxOutputTokens) {
+          return { success: false, error: "MODEL_COST_UNAVAILABLE" };
+        }
+        // A visible output limit may omit reasoning and tool calls. Reserve for the provider's whole window.
+        const inputCost = rates(billableLimit, 0);
+        const outputCost = rates(0, billableLimit);
+        minimumCost = inputCost > outputCost ? inputCost : outputCost;
+      }
+      if (priorCost + minimumCost > cap) return { success: false, error: "COST_LIMIT" };
       let counted: number;
       try {
         counted = await task.wait(signal => provider.countInputTokens!(request, signal));
@@ -143,8 +154,11 @@ async function performModelTurn(
       if (!inputCount || inputCount.inputTokens === 0) return { success: false, error: "MODEL_COST_UNAVAILABLE" };
       if (counted > inputAllowance) return { success: false, error: "INPUT_LIMIT" };
       if (counted + request.maxOutputTokens > contextWindow) return { success: false, error: "CONTEXT_LIMIT" };
+      if (billableLimit !== undefined && counted + request.maxOutputTokens > billableLimit) {
+        return { success: false, error: "CONTEXT_LIMIT" };
+      }
       inputForCharge = counted;
-      reservedCost = rates(counted, request.maxOutputTokens);
+      reservedCost = billableLimit === undefined ? rates(counted, request.maxOutputTokens) : minimumCost;
       if (priorCost + reservedCost > cap) return { success: false, error: "COST_LIMIT" };
       const stale = stalePrompt();
       if (stale) return stale;

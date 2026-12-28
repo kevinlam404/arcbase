@@ -13,6 +13,9 @@ export { runAgentLoop, type AgentLoopOptions, type AgentLoopResult } from "./age
 export { createOpenAIProvider, type OpenAIProviderOptions } from "./model/openai.js";
 export { createGeminiProvider, type GeminiProviderOptions } from "./model/gemini.js";
 export { createAnthropicProvider, type AnthropicProviderOptions } from "./model/anthropic.js";
+export {
+  createDeepSeekProvider, createGrokProvider, createKimiProvider, createMuseProvider, type ResponsesProviderOptions,
+} from "./model/responses.js";
 export type { ModelIncompleteReason, ModelPricing, ModelProvider, ModelProviderResult, ModelReply, ModelRequest, ModelToolCall } from "./model/provider.js";
 export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
 export type { CompactionOptions, ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";

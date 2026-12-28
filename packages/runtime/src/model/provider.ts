@@ -43,6 +43,7 @@ export type ModelProviderResult =
 
 export interface ModelProvider {
   readonly pricing?: ModelPricing;
+  readonly maxBillableTokensPerTurn?: number;
   readonly countInputTokens?: (request: ModelRequest, signal: AbortSignal) => Promise<number>;
   readonly generate: (request: ModelRequest, signal: AbortSignal) => Promise<ModelProviderResult>;
 }

@@ -62,7 +62,19 @@ npm install --global ./dist/arcbase-cli-0.1.0.tgz
 
 ### Configure a model and verification image
 
-Run `arcbase --help` for the provider settings. For Claude, set `ARCBASE_PROVIDER=anthropic` and use the exact Claude model ID and `ANTHROPIC_API_KEY`. Claude preflight uses Anthropic's token estimate with a reserve for variation. arcbase reconciles the reported usage after each turn.
+Set `ARCBASE_PROVIDER` and the corresponding API key. Use the exact provider model ID in `ARCBASE_MODEL` and configure both upper-bound token rates listed by `arcbase --help`.
+
+| Provider | API key |
+| --- | --- |
+| `openai` | `OPENAI_API_KEY` |
+| `gemini` | `GEMINI_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `grok` | `XAI_API_KEY` |
+| `kimi` | `MOONSHOT_API_KEY` |
+| `muse` | `META_API_KEY` |
+| `deepseek` | `DEEPSEEK_API_KEY` |
+
+Claude, Grok, Kimi, and DeepSeek use preflight estimates with headroom. arcbase reconciles reported usage after each turn. Grok supports `grok-4.3`, `grok-4.5`, `grok-4.6`, and `grok-4.7`. Grok requires enough budget for its published context window before each call because its visible output limit excludes reasoning and function calls.
 
 Use a local Linux image with Node.js at `/usr/local/bin/node`, pnpm on the image’s `PATH`, and the tooling your project’s verification scripts need. The prerelease kit includes an example Dockerfile for its dependency-free smoke project. Run the build from the directory containing your verification Dockerfile.
 
@@ -88,7 +100,7 @@ The bundled harness expects `pnpm typecheck`, `pnpm build`, and `pnpm test` in t
 flowchart LR
     Install["arcbase install coding"] --> Harness["Installed harness"]
     Harness --> Run["arcbase run coding"]
-    Run --> Model["Gemini, OpenAI, or Claude"]
+    Run --> Model["Configured model provider"]
     Run --> Worktree["Temporary Git worktree"]
     Worktree --> Verify["Docker checks and Git diff check"]
     Verify -->|Required checks pass| Patch["Verified patch"]

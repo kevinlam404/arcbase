@@ -1,14 +1,19 @@
 import { createInterface } from "node:readline/promises";
 import {
-  createAnthropicProvider, createDockerSandbox, createGeminiProvider, createOpenAIProvider, type RequestApproval,
+  createAnthropicProvider, createDeepSeekProvider, createDockerSandbox, createGeminiProvider, createGrokProvider,
+  createKimiProvider, createMuseProvider, createOpenAIProvider, type RequestApproval,
 } from "@arcbase/runtime";
 import { runCli, RunConfigurationError } from "./run.js";
 
-const providers = {
-  openai: { create: createOpenAIProvider, key: "OPENAI_API_KEY" },
-  gemini: { create: createGeminiProvider, key: "GEMINI_API_KEY" },
-  anthropic: { create: createAnthropicProvider, key: "ANTHROPIC_API_KEY" },
-};
+const providers = new Map([
+  ["openai", { create: createOpenAIProvider, key: "OPENAI_API_KEY" }],
+  ["gemini", { create: createGeminiProvider, key: "GEMINI_API_KEY" }],
+  ["anthropic", { create: createAnthropicProvider, key: "ANTHROPIC_API_KEY" }],
+  ["grok", { create: createGrokProvider, key: "XAI_API_KEY" }],
+  ["kimi", { create: createKimiProvider, key: "MOONSHOT_API_KEY" }],
+  ["muse", { create: createMuseProvider, key: "META_API_KEY" }],
+  ["deepseek", { create: createDeepSeekProvider, key: "DEEPSEEK_API_KEY" }],
+]);
 
 function terminalText(text: string) {
   return text.replaceAll("\r\n", "\n").replace(
@@ -60,10 +65,11 @@ try {
     requestApproval,
     async configure() {
       const providerName = process.env.ARCBASE_PROVIDER?.trim() || "openai";
-      if (providerName !== "openai" && providerName !== "gemini" && providerName !== "anthropic") {
-        throw new RunConfigurationError("Set ARCBASE_PROVIDER to openai, gemini, or anthropic.");
+      const selection = providers.get(providerName);
+      if (!selection) {
+        throw new RunConfigurationError(`Set ARCBASE_PROVIDER to one of ${[...providers.keys()].join(", ")}.`);
       }
-      const { create: createProvider, key } = providers[providerName];
+      const { create: createProvider, key } = selection;
       const modelOptions = {
         apiKey: required(key),
         model: required("ARCBASE_MODEL"),
@@ -76,7 +82,8 @@ try {
       try {
         provider = createProvider(modelOptions);
       } catch {
-        throw new RunConfigurationError(`Set ARCBASE_MODEL to a valid ${providerName} model ID.`);
+        const models = providerName === "grok" ? " Choose grok-4.3, grok-4.5, grok-4.6, or grok-4.7." : "";
+        throw new RunConfigurationError(`Set ARCBASE_MODEL to a supported ${providerName} model ID.${models}`);
       }
       const endpoint = process.env.ARCBASE_DOCKER_ENDPOINT?.trim();
       const sandboxOptions = {

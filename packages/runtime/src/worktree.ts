@@ -175,7 +175,7 @@ async function hasChanges(root: string, includeIgnored: boolean): Promise<boolea
 }
 
 export function workspaceRestrictions(session?: HarnessSession) {
-  const rules = ["**/.git/**", "**/.arcbase/**", "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"];
+  const rules = ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"];
   if (session) {
     const controls = session.harness.guardrails.controls?.filesystem;
     if (!controls || typeof controls !== "object" ||

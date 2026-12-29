@@ -16,6 +16,7 @@ import { toolPartReceipt, type ToolDefinitionResult } from "./tool-definitions.j
 export interface ModelTurnInput extends RetrievalInput {
   readonly framingTokens?: number;
   readonly requiredToolCallIds?: readonly string[];
+  readonly toolCallHistory?: ModelRequest["toolCallHistory"];
 }
 
 type PreparationFailure = Extract<ContextReservation | DynamicContextResult | SystemInstructionResult | ToolDefinitionResult, { success: false }>;
@@ -25,7 +26,7 @@ export type ModelTurnResult =
   | { readonly success: true; readonly data: ModelReply; readonly summaries: readonly HistorySummary[] }
   | PreparationFailure
   | ProviderFailure
-  | { readonly success: false; readonly error: "TURN_LIMIT" | "COST_LIMIT" | "MODEL_COST_UNAVAILABLE" };
+  | { readonly success: false; readonly error: "TURN_LIMIT" | "COST_LIMIT" | "MODEL_COST_UNAVAILABLE" | "TOOL_UNAVAILABLE" };
 
 interface ModelLedger {
   turns: number;
@@ -39,15 +40,14 @@ export function modelTurnsUsed(session: HarnessSession) {
   return ledgers.get(taskActivity(session.task).budgetOwner)?.turns ?? 0;
 }
 
-function validReply(reply: ModelReply, request: ModelRequest) {
+function validReply(reply: ModelReply) {
   if (!reply || typeof reply.text !== "string" || !Array.isArray(reply.toolCalls)) return false;
   if (reply.status === "refused" || reply.status === "incomplete") return reply.toolCalls.length === 0;
   if (reply.status !== "completed" || (!reply.text.trim() && !reply.toolCalls.length)) return false;
   const ids = new Set<string>();
-  const availableTools = new Set(request.tools.map(tool => tool.name));
   for (const call of reply.toolCalls) {
     if (!call || typeof call.id !== "string" || !call.id.trim() || ids.has(call.id) ||
-        !availableTools.has(call.name) || !isRecord(call.arguments)) return false;
+        typeof call.name !== "string" || !call.name.trim() || !isRecord(call.arguments)) return false;
     ids.add(call.id);
   }
   return true;
@@ -118,6 +118,7 @@ async function performModelTurn(
       tools: receipt?.definitions ?? Object.freeze([]),
       maxOutputTokens: plan.maxOutputTokens,
       ...(plan.promptCache && { promptCacheKey: plan.promptCache.key }),
+      ...(input.toolCallHistory && { toolCallHistory: Object.freeze([...input.toolCallHistory]) }),
     });
     if (hasSensitiveModelInput(request)) return { success: false, error: "SENSITIVE_CONTEXT" };
     const inputAllowance = context.usage.remainingInputTokens + plan.inputTokens;
@@ -198,12 +199,16 @@ async function performModelTurn(
     }
     if (cap !== undefined && ledger.cost !== undefined && ledger.cost > cap) return { success: false, error: "COST_LIMIT" };
     if (!outcome.success) return outcome;
-    if (!usage || !validReply(outcome.data, request)) return { success: false, error: "INVALID_MODEL_RESPONSE" };
+    if (!usage || !validReply(outcome.data)) return { success: false, error: "INVALID_MODEL_RESPONSE" };
     if (usage.outputTokens > plan.maxOutputTokens) return { success: false, error: "OUTPUT_LIMIT" };
     if (usage.inputTokens > inputAllowance) return { success: false, error: "INPUT_LIMIT" };
     if (usage.inputTokens + usage.outputTokens > contextWindow) return { success: false, error: "CONTEXT_LIMIT" };
     const stale = stalePrompt();
     if (stale) return stale;
+    const availableTools = new Set(request.tools.map(tool => tool.name));
+    if (outcome.data.toolCalls.some(call => !availableTools.has(call.name))) {
+      return { success: false, error: taskActivity(task).agentLoop ? "TOOL_UNAVAILABLE" : "INVALID_MODEL_RESPONSE" };
+    }
     return { success: true, data: { ...outcome.data, usage }, summaries: plan.summaries };
   } catch {
     return { success: false, error: task.stopReason() ?? "PROVIDER_REQUEST_FAILED" };

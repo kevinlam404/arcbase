@@ -69,6 +69,7 @@ export function createReadOnlyChildSession(
   harness: LoadedHarness,
   mode: string,
   isReadOnlyTool: RuntimeSupport["isReadOnlyTool"],
+  hasAccess: () => boolean,
 ): Result<HarnessSession, { error: SessionError }> {
   const capabilities = capabilitiesBySession.get(parent);
   if (!capabilities || parent.readOnly || harness.domain.modes[mode]?.readOnly !== true) {
@@ -78,14 +79,14 @@ export function createReadOnlyChildSession(
     capabilities,
     countTokens: parent.context.countTokens,
     isReadOnlyTool,
-  }, parent);
+  }, { session: parent, hasAccess });
 }
 
 function initializeSession(
   harness: LoadedHarness,
   mode: string,
   support?: RuntimeSupport,
-  parent?: HarnessSession,
+  parent?: { readonly session: HarnessSession; readonly hasAccess: () => boolean },
 ): Result<HarnessSession, { error: SessionError }> {
   const { modes } = harness.domain;
   const selected = Object.hasOwn(modes, mode) ? modes[mode] : undefined;
@@ -123,7 +124,7 @@ function initializeSession(
   }
 
   const allowed = new Set(selected.tools);
-  const parentTools = parent && new Set(parent.tools.filter(tool => tool.enabled && tool.type === "native").map(tool => tool.id));
+  const parentTools = parent && new Set(parent.session.tools.filter(tool => tool.enabled && tool.type === "native").map(tool => tool.id));
   const tools = harness.tools.filter(tool => tool.enabled && allowed.has(tool.id) && (!parentTools || parentTools.has(tool.id)));
 
   if (selected.readOnly) {
@@ -149,11 +150,12 @@ function initializeSession(
     return { success: false, error: { code: "INVALID_SESSION_MEMORY", message: "Provide an absolute database path and a valid session ID." } };
   }
   const memory = memoryOptions === undefined ? undefined : createSessionMemory(harness, memoryOptions);
-  const task = createTask(harness.guardrails.resources.taskTimeoutMs, parent?.task);
+  const task = createTask(harness.guardrails.resources.taskTimeoutMs, parent?.session.task);
   const promptCaching = support?.capabilities.has("prompt-caching") &&
     (requires.capabilities.includes("prompt-caching") || requires.optionalCapabilities.includes("prompt-caching"));
   const assemble = createInstructionAssembler(harness, mode);
-  const assembleSystemInstructions = (): SystemInstructionResult => assemble(session);
+  const assembleSystemInstructions = (): SystemInstructionResult =>
+    parent && !parent.hasAccess() ? { success: false, error: "INVALID_SYSTEM_SOURCE" } : assemble(session);
   const session: HarnessSession = {
     harness,
     mode,
@@ -165,7 +167,7 @@ function initializeSession(
     ),
     ...(memory && { memory: memory.api }),
     assembleSystemInstructions,
-    usage: parent?.usage ?? { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
+    usage: parent?.session.usage ?? { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
   capabilitiesBySession.set(session, new Set(support?.capabilities));
   checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));

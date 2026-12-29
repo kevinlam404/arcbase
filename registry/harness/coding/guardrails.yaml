@@ -101,6 +101,7 @@ controls:
     deniedReadPaths: ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"]
     deniedWritePaths: ["**/.git/**", "**/.arcbase/**", "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"]
     protectedWritePaths: ["**/AGENTS.md", "**/.github/workflows/**", "**/pnpm-lock.yaml", "**/package-lock.json", "**/yarn.lock"]
+    verificationPaths: ["**/package.json", "**/*.test.*", "**/*.spec.*", "**/__tests__/**", "**/tests/**", "**/test/**"]
     maxFileSizeBytes: 1048576
     maxChangedLinesPerEdit: 300
     maxDeletedLinesPerEdit: 100

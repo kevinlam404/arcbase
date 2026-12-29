@@ -208,7 +208,7 @@ export async function createFileTools(
   }
 
   if (controls?.search !== undefined) {
-    const excluded = new Set(["**/.git/**", "**/.arcbase/**", ...config.deniedReadPaths,
+    const excluded = new Set([...config.deniedReadPaths,
       ...config.deniedWritePaths, ...config.protectedWritePaths]);
     const search = createSearchTools(session, controls.search, {
       resolvePath, readText, maxFileSizeBytes, excluded: pathMatcher([...excluded]),
@@ -224,8 +224,12 @@ export async function createFileTools(
     throw new Error("Missing workspace change controls.");
   }
 
-  const deniedWrite = pathMatcher(["**/.git/**", ...config.deniedWritePaths]);
-  const protectedWrite = pathMatcher(config.protectedWritePaths);
+  const deniedWrite = pathMatcher(config.deniedWritePaths);
+  const verificationPaths = "verificationPaths" in config ? config.verificationPaths : [];
+  if (!Array.isArray(verificationPaths) || !verificationPaths.every(path => typeof path === "string" && path.length)) {
+    throw new Error("Invalid verification paths.");
+  }
+  const protectedWrite = pathMatcher([...config.protectedWritePaths, ...verificationPaths]);
   const limits: ChangeLimits = {
     maxFileSizeBytes,
     maxChangedLinesPerEdit: config.maxChangedLinesPerEdit,

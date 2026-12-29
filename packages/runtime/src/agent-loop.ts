@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import type { HistorySummary } from "./compaction.js";
 import { completeTask, type CompletionResult } from "./completion.js";
 import { createToolExecutor, type RequestApproval, type ToolError } from "./execution.js";
 import type { HistoryEntry } from "./injection.js";
-import { runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
+import { modelTurnsUsed, runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
 import { isRecord, type ModelIncompleteReason, type ModelProvider, type ModelToolCall } from "./model/provider.js";
 import { containsCredential } from "./sensitive-data.js";
 import type { HarnessSession } from "./session.js";
@@ -141,10 +142,11 @@ async function runConversation<T extends object>(
   const history: HistoryEntry[] = [...(input.history ?? [])];
   const turnInput = { ...input, history };
   let requiredToolCallIds = input.requiredToolCallIds;
+  const toolCallHistory: (readonly ModelToolCall[])[] = [];
   const seenCalls = new Set(history.flatMap(entry => entry?.role === "tool" ? [entry.callId] : []));
   const { sandbox, requestApproval } = options;
 
-  activity.agentLoop = true;
+  activity.agentLoop = "working";
   try {
     const handlers = await createFileTools(session, worktree);
     if (!exploring) {
@@ -161,12 +163,28 @@ async function runConversation<T extends object>(
       }
     }
     const execute = createToolExecutor(session, handlers, requestApproval);
+    const observations = new Map<string, { args: ModelToolCall["arguments"]; data: unknown }>();
+    let repeatedTurns = 0;
+    let retriedUnavailableTool = false;
 
     while (true) {
+      const remaining = session.harness.guardrails.resources.maxTurns - modelTurnsUsed(session);
+      if (remaining === 1 && (exploring || turns > 0)) activity.agentLoop = "reporting";
       const turn = await runModelTurn(session, execute, provider, {
         ...turnInput, ...(requiredToolCallIds !== undefined && { requiredToolCallIds }),
+        ...(toolCallHistory.length && { toolCallHistory }),
       });
-      if (!turn.success) return blocked(turn.error);
+      if (!turn.success) {
+        if (turn.error !== "TOOL_UNAVAILABLE" || retriedUnavailableTool || remaining <= 1) return blocked(turn.error);
+        retriedUnavailableTool = true;
+        turns++;
+        toolCallHistory.length = 0;
+        history.push({
+          sourceId: messageSource, role: "assistant",
+          text: "The previous request included an unavailable tool. No calls from it ran. Use only listed tools or report your findings.",
+        });
+        continue;
+      }
       requiredToolCallIds = [];
       turns++;
       summaries.push(...turn.summaries);
@@ -176,16 +194,34 @@ async function runConversation<T extends object>(
       if (toolCalls.length) {
         const calls = snapshotCalls(toolCalls, seenCalls);
         if (!calls) return blocked("INVALID_MODEL_RESPONSE");
+        let repeated = true;
         if (text.trim()) history.push({ sourceId: messageSource, role: "assistant", text });
         for (const call of calls) {
           const interrupted = task.stopReason();
           if (interrupted) return blocked(interrupted);
+          if (exploring) {
+            const current = session.assembleSystemInstructions();
+            if (!current.success) return blocked(current.error);
+          }
           const result = await execute(call.name, call.arguments);
           if (!result.success && terminalToolErrors.has(result.error)) return blocked(result.error);
+          if (call.name === "edit" || call.name === "write") {
+            if (result.success && isRecord(result.data) && result.data.applied === true) observations.clear();
+            repeated = false;
+          } else if (result.success && !result.outputError) {
+            const observation = { args: call.arguments, data: result.data };
+            if (!isDeepStrictEqual(observations.get(call.name), observation)) repeated = false;
+            observations.set(call.name, observation);
+          } else {
+            repeated = false;
+          }
           seenCalls.add(call.id);
           history.push({ sourceId: toolSource, role: "tool", callId: call.id, arguments: call.arguments, result });
         }
         requiredToolCallIds = calls.map(call => call.id);
+        toolCallHistory.push(toolCalls);
+        repeatedTurns = repeated ? repeatedTurns + 1 : 0;
+        activity.agentLoop = repeatedTurns >= 2 ? "reporting" : repeated ? "repeating" : "working";
         continue;
       }
 
@@ -194,6 +230,10 @@ async function runConversation<T extends object>(
         return { success: true, text, turns, summaries: Object.freeze(summaries), ...completion.details };
       }
       if (completion.kind === "blocked") return blocked(completion.error);
+      activity.agentLoop = "working";
+      repeatedTurns = 0;
+      observations.clear();
+      toolCallHistory.length = 0;
       history.push({ sourceId: messageSource, role: "assistant", text: completion.feedback });
     }
   } catch {

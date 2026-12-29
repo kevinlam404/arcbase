@@ -14,6 +14,7 @@ export function pathMatcher(rules: readonly string[]) {
 }
 
 export function validPathPart(name: string): boolean {
+  if (/^\.(git|arcbase)$/i.test(name)) return false;
   if (!name || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(name)) return false;
   if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name)) return false;
   if (process.platform === "win32" && name.includes("~")) return false;

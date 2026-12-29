@@ -2,7 +2,7 @@ import type { ContextPart } from "./context.js";
 import type { ToolHandler, ToolWorkspace } from "./execution.js";
 import { evaluatePolicy } from "./policy.js";
 import type { HarnessSession } from "./session.js";
-import type { StopReason } from "./task.js";
+import { taskActivity, type StopReason } from "./task.js";
 
 export interface ToolDefinition {
   readonly name: string;
@@ -72,6 +72,7 @@ export function assembleToolDefinitions(
 
   function available() {
     const definitions: ToolDefinition[] = [];
+    if (taskActivity(session.task).agentLoop === "reporting") return definitions;
     const { usage, harness } = session;
     const limits = harness.guardrails.resources;
     if (usage.toolCalls >= limits.maxToolCalls || usage.consecutiveFailures >= limits.maxRepeatedFailures) {

@@ -2,7 +2,7 @@ import type { LoadedHarness, PolicyEffect } from "@arcbase/core";
 import type { ContextPart } from "./context.js";
 import { evaluatePolicy, stricterEffect } from "./policy.js";
 import type { HarnessSession } from "./session.js";
-import type { StopReason } from "./task.js";
+import { taskActivity, type StopReason } from "./task.js";
 
 export type SystemInstructionResult =
   | { readonly success: true; readonly data: ContextPart; readonly tokens: number }
@@ -14,7 +14,7 @@ const readControls = [
 ];
 const writeControls = [
   ...readControls, "planning", "fileCountThreshold", "publicInterfaceChanges",
-  "deniedWritePaths", "protectedWritePaths", "maxChangedLinesPerEdit", "maxDeletedLinesPerEdit",
+  "deniedWritePaths", "protectedWritePaths", "verificationPaths", "maxChangedLinesPerEdit", "maxDeletedLinesPerEdit",
   "maxChangedFilesPerTask", "execution", "isolation", "network", "elevatedPrivileges",
   "commandTimeoutMs", "maxConcurrentProcesses", "recovery", "checkpointBeforeEdit",
   "preserveExistingChanges", "rollback",
@@ -75,7 +75,12 @@ export function createInstructionAssembler(harness: LoadedHarness, mode: string)
   if (!selected.readOnly) {
     const required = harness.verification.checks.filter(check => check.required).map(check => check.id);
     if (required.length) {
-      sections.push(`Report completion only after these checks pass on the current state: ${JSON.stringify(required)}.`);
+      sections.push(
+        "After the requested edits, respond without tool calls. The runtime automatically runs the required checks. " +
+        "Only run checks manually to investigate a specific failure. " +
+        "If verification returns blockers, address them and submit another response. " +
+        `Required checks: ${JSON.stringify(required)}.`,
+      );
     }
   }
   const prefix = sections.join("\n\n");
@@ -89,6 +94,14 @@ export function createInstructionAssembler(harness: LoadedHarness, mode: string)
     const { maxTurns, maxToolCalls, maxRepeatedFailures, maxToolOutputBytes, maxCostUsd } = resources;
     const limits = { ...fixedLimits, maxTurns, maxToolCalls, maxRepeatedFailures, maxToolOutputBytes, maxCostUsd };
     const lines = [prefix, guardrailInstructions(session), `Task limits: ${JSON.stringify(limits)}`];
+    const phase = taskActivity(session.task).agentLoop;
+    if (phase === "repeating") {
+      lines.push("The last tool requests repeated unchanged results. Use that evidence, change approach or report your findings.");
+    } else if (phase === "reporting") {
+      lines.push(selected.readOnly
+        ? "Return your findings now with supporting paths and any uncertainties. No more tools are available."
+        : "Report the changes and any unfinished work now. The runtime will verify the current state.");
+    }
     if (controls && controlFields) {
       lines.push(`Operational controls: ${JSON.stringify(controls, controlFields)}`);
     }

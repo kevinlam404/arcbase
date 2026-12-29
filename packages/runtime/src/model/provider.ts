@@ -8,6 +8,7 @@ export interface ModelRequest {
   readonly tools: readonly ToolDefinition[];
   readonly maxOutputTokens: number;
   readonly promptCacheKey?: string;
+  readonly toolCallHistory?: readonly (readonly ModelToolCall[])[];
 }
 
 export interface ModelToolCall {

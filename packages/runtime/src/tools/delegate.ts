@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import { modelTurnsUsed } from "../model-turn.js";
 import { isRecord } from "../model/provider.js";
@@ -21,7 +22,7 @@ function explorerAvailable(parent: HarnessSession) {
     mode.tools.every(id => explorerTools.has(id));
 }
 
-function explorerSession(parent: HarnessSession) {
+function explorerSession(parent: HarnessSession, hasAccess: () => boolean) {
   const harness = parent.harness;
   const { resources } = harness.guardrails;
   const { usage } = parent.context;
@@ -55,7 +56,7 @@ function explorerSession(parent: HarnessSession) {
         maxOutputTokens: usedOutput + output,
       },
     },
-  }, "explore", tool => tool.type === "native" && explorerTools.has(tool.id));
+  }, "explore", tool => tool.type === "native" && explorerTools.has(tool.id), hasAccess);
   return created.success ? created : { success: false, error: created.error.code } as const;
 }
 
@@ -83,7 +84,23 @@ export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktre
         if (activity.delegating || activity.active !== 1) throw new ToolRequestError("TASK_BUSY");
         if (!explorerAvailable(parent)) throw new ToolRequestError("TOOL_UNAVAILABLE");
         worktreeChanges(worktree, parent);
-        const created = explorerSession(parent);
+        const permissions = () => ({
+          guardrails: parent.harness.guardrails,
+          mode: parent.harness.domain.modes.explore,
+          tools: parent.tools,
+        });
+        const granted = structuredClone(permissions());
+        function hasAccess() {
+          if (signal.aborted || !isDeepStrictEqual(granted, permissions())) return false;
+          try {
+            recheckAccess?.();
+            worktreeChanges(worktree, parent);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        const created = explorerSession(parent, hasAccess);
         if (!created.success) return { role: "explore", status: "blocked", error: created.error };
 
         const child = created.data;
@@ -96,6 +113,9 @@ export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktre
           signal.throwIfAborted();
           recheckAccess?.();
           worktreeChanges(worktree, parent);
+          if (!isDeepStrictEqual(granted, permissions())) {
+            return { role: "explore", status: "blocked", error: "POLICY_DENIED" };
+          }
           if (!result.success) return { role: "explore", status: "blocked", error: result.error };
           const findings = result.text.trim();
           if (containsCredential(findings)) throw new ToolRequestError("POLICY_DENIED");

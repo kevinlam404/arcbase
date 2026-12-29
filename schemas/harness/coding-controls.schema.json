@@ -19,6 +19,7 @@
         "deniedReadPaths": {"$ref": "#/$defs/paths"},
         "deniedWritePaths": {"$ref": "#/$defs/paths"},
         "protectedWritePaths": {"$ref": "#/$defs/paths"},
+        "verificationPaths": {"$ref": "#/$defs/paths"},
         "maxFileSizeBytes": {"$ref": "#/$defs/limit"},
         "maxChangedLinesPerEdit": {"$ref": "#/$defs/limit"},
         "maxDeletedLinesPerEdit": {"$ref": "#/$defs/limit"},

@@ -100,7 +100,7 @@ export function createWorktreeChanges(
   }
 
   function target(entry: Checkpoint) {
-    if (entry.name.split("/").some(part => !validPathPart(part) || part.toLowerCase() === ".git") ||
+    if (entry.name.split("/").some(part => !validPathPart(part)) ||
         denied?.(entry.name)) throw new ToolRequestError("POLICY_DENIED");
     const path = join(root, entry.name);
     const parent = dirname(path);

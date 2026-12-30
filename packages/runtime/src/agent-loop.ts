@@ -6,9 +6,9 @@ import type { HistoryEntry } from "./injection.js";
 import { modelTurnsUsed, runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
 import { isRecord, type ModelIncompleteReason, type ModelProvider, type ModelToolCall } from "./model/provider.js";
 import { containsCredential } from "./sensitive-data.js";
-import type { HarnessSession } from "./session.js";
+import { sessionChecks, type HarnessSession } from "./session.js";
 import { taskActivity } from "./task.js";
-import { createCommandTool } from "./tools/command.js";
+import { createCommandTool, testCommand } from "./tools/command.js";
 import { createContextCompactTool } from "./tools/context-compact.js";
 import { createContextSearchTool } from "./tools/context-search.js";
 import { createDelegateTool } from "./tools/delegate.js";
@@ -163,7 +163,13 @@ async function runConversation<T extends object>(
       }
     }
     const execute = createToolExecutor(session, handlers, requestApproval);
-    const observations = new Map<string, { args: ModelToolCall["arguments"]; data: unknown }>();
+    const automaticChecks = new Set(sessionChecks(session).filter(check => check.required).map(check => check.commandId));
+    function requestsVerification(call: ModelToolCall) {
+      const { command } = call.arguments;
+      return typeof command === "string" && Object.keys(call.arguments).length === 1 &&
+        (call.name === "bash" || (call.name === "test" && command === testCommand)) && automaticChecks.has(command);
+    }
+    const observations = new Map<string, { args: ModelToolCall["arguments"]; data: unknown }[]>();
     let repeatedTurns = 0;
     let retriedUnavailableTool = false;
 
@@ -194,6 +200,11 @@ async function runConversation<T extends object>(
       if (toolCalls.length) {
         const calls = snapshotCalls(toolCalls, seenCalls);
         if (!calls) return blocked("INVALID_MODEL_RESPONSE");
+        if (activity.pendingVerification && calls.every(requestsVerification)) {
+          for (const call of calls) seenCalls.add(call.id);
+          activity.agentLoop = "reporting";
+          continue;
+        }
         let repeated = true;
         if (text.trim()) history.push({ sourceId: messageSource, role: "assistant", text });
         for (const call of calls) {
@@ -206,13 +217,25 @@ async function runConversation<T extends object>(
           const result = await execute(call.name, call.arguments);
           if (!result.success && terminalToolErrors.has(result.error)) return blocked(result.error);
           if (call.name === "edit" || call.name === "write") {
-            if (result.success && isRecord(result.data) && result.data.applied === true) observations.clear();
+            if (result.success && isRecord(result.data) && result.data.applied === true) {
+              observations.clear();
+              const { verification, verificationError } = result.data;
+              if (verificationError || (Array.isArray(verification) && verification.some(check => check.status !== "passed"))) {
+                delete activity.pendingVerification;
+              } else if (automaticChecks.size) {
+                activity.pendingVerification = true;
+              }
+            }
             repeated = false;
           } else if (result.success && !result.outputError) {
-            const observation = { args: call.arguments, data: result.data };
-            if (!isDeepStrictEqual(observations.get(call.name), observation)) repeated = false;
-            observations.set(call.name, observation);
+            const previous = observations.get(call.name) ?? [];
+            const match = previous.find(entry => isDeepStrictEqual(entry.args, call.arguments));
+            if (!match || !isDeepStrictEqual(match.data, result.data)) repeated = false;
+            if (match) match.data = result.data;
+            else previous.push({ args: call.arguments, data: result.data });
+            observations.set(call.name, previous);
           } else {
+            observations.delete(call.name);
             repeated = false;
           }
           seenCalls.add(call.id);
@@ -230,6 +253,7 @@ async function runConversation<T extends object>(
         return { success: true, text, turns, summaries: Object.freeze(summaries), ...completion.details };
       }
       if (completion.kind === "blocked") return blocked(completion.error);
+      delete activity.pendingVerification;
       activity.agentLoop = "working";
       repeatedTurns = 0;
       observations.clear();
@@ -239,6 +263,7 @@ async function runConversation<T extends object>(
   } catch {
     return blocked(task.stopReason() ?? "EXECUTION_FAILED");
   } finally {
+    delete activity.pendingVerification;
     delete activity.agentLoop;
   }
 }

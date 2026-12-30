@@ -7,6 +7,7 @@ interface TaskActivity {
   completion?: object;
   modelTurn?: true;
   agentLoop?: "working" | "repeating" | "reporting";
+  pendingVerification?: true;
   delegating?: true;
   finish(): void;
 }

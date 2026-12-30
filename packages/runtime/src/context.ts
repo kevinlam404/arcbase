@@ -363,7 +363,7 @@ export function createContextBudget(
           if (!notice && pruning && canPrune && tokens <= toolLimit) {
             const windowPressure = (input + tokens) / window >= threshold || tokens > available - input;
             const sourcePressure = (source.maxTokens - remaining + tokens) / source.maxTokens >= threshold;
-            if (windowPressure || sourcePressure) {
+            if ((pruning === "DUPLICATE_TOOL_RESULT" && outputGroup?.exactQuery) || windowPressure || sourcePressure) {
               skipped.set(index, pruning);
               prunedTokens += part.tokens;
               continue;

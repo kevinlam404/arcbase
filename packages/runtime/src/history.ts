@@ -25,7 +25,8 @@ function matchesOutput(snapshot: string, query: ReadonlySet<string>) {
   return false;
 }
 
-type OutputGroup = { retained: boolean };
+type OutputGroup = { retained: boolean; exactQuery: boolean };
+const queryTools = new Set(["read", "list", "grep", "glob"]);
 
 export function createHistoryPruner(
   policy: CompactionPolicy, preserveErrors: boolean, sources: ReadonlyMap<string, ContextSource>, preserved: ReadonlySet<string>,
@@ -54,21 +55,23 @@ export function createHistoryPruner(
       const source = sources.get(part.sourceId)!;
       const protectedTurn = latestTurn - entry.turn < recentTurns;
       if (protectedTurn) protectedIndices.add(index);
-      if (!prune || preserved.has(source.id)) continue;
+      if (preserved.has(source.id)) continue;
       if (!entry.toolId || !entry.snapshot || source.required || (preserveErrors && entry.failed)) continue;
+      const exactQuery = deduplicate && !entry.failed && entry.argumentsKey !== undefined && queryTools.has(entry.toolId);
+      if (!prune && !exactQuery) continue;
 
       let duplicate = false;
       if (deduplicate) {
         const key = JSON.stringify([source.id, entry.toolId, entry.argumentsKey]);
         const outputs = seen.get(key) ?? new Map<string, OutputGroup>();
         const existing = outputs.get(entry.snapshot);
-        const group = existing ?? { retained: false };
+        const group = existing ?? { retained: false, exactQuery };
         duplicate = existing !== undefined;
         outputs.set(entry.snapshot, group);
         outputGroups.set(index, group);
         seen.set(key, outputs);
       }
-      if (protectedTurn) continue;
+      if (protectedTurn || (!prune && !duplicate)) continue;
       if (duplicate) {
         candidates.set(index, "DUPLICATE_TOOL_RESULT");
       } else if (query.size && !matchesOutput(entry.snapshot, query)) {

@@ -1,5 +1,3 @@
-import { lstat, open, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
 import type {
   EngineeringRule,
   HarnessManifest,
@@ -18,166 +16,17 @@ import {
   validateManifest,
   validateRule,
 } from "@arcbase/validator";
-import type { RegistryResult } from "./errors.js";
+import { registryFailure, type RegistryResult } from "./errors.js";
+import { readRegistryFile } from "./file.js";
 
-const MAX_FILE_SIZE = 1024 * 1024;
 const MAX_RULES_PER_LOAD = 256;
-
-async function readRegistryFile(
-  root: string,
-  segments: readonly string[],
-  missingCode: "PACKAGE_NOT_FOUND" | "RULE_NOT_FOUND" | "HARNESS_NOT_FOUND" | "COMPONENT_NOT_FOUND",
-): Promise<RegistryResult<string>> {
-  const parts = [...segments];
-  const path = parts.join("/");
-
-  if (
-    !parts.length ||
-    parts.some(part => !part || part === "." || part === ".." || /[\\/:\0]/.test(part))
-  ) {
-    return {
-      success: false,
-      error: {
-        code: "UNSAFE_PATH",
-        message: "Invalid registry path segment.",
-        path,
-      },
-    };
-  }
-
-  try {
-    const base = await realpath(root);
-    let current = base;
-
-    for (const segment of parts) {
-      current = join(current, segment);
-
-      const stats = await lstat(current);
-
-      if (stats.isSymbolicLink()) {
-        return {
-          success: false,
-          error: {
-            code: "UNSAFE_PATH",
-            message: "Symbolic links are not allowed.",
-            path,
-          },
-        };
-      }
-    }
-
-    const resolved = await realpath(current);
-    const destination = relative(base, resolved);
-
-    if (
-      destination === ".." ||
-      destination.startsWith(`..${sep}`) ||
-      isAbsolute(destination)
-    ) {
-      return {
-        success: false,
-        error: {
-          code: "UNSAFE_PATH",
-          message: "Path escapes the registry directory.",
-          path,
-        },
-      };
-    }
-
-    const stats = await lstat(resolved);
-
-    if (!stats.isFile()) {
-      return {
-        success: false,
-        error: {
-          code: "FILE_READ_ERROR",
-          message: "Expected a regular file.",
-          path,
-        },
-      };
-    }
-
-    const file = await open(resolved, "r");
-
-    try {
-      const { size } = await file.stat();
-      const buffer = Buffer.alloc(Math.min(size, MAX_FILE_SIZE) + 1);
-      let offset = 0;
-
-      while (offset < buffer.length) {
-        const { bytesRead } = await file.read(
-          buffer,
-          offset,
-          buffer.length - offset,
-          offset,
-        );
-
-        if (bytesRead === 0) break;
-
-        offset += bytesRead;
-      }
-
-      if (offset > MAX_FILE_SIZE) {
-        return {
-          success: false,
-          error: {
-            code: "FILE_TOO_LARGE",
-            message: "Registry file exceeds the 1 MiB limit.",
-            path,
-          },
-        };
-      }
-
-      if (offset !== size) {
-        return {
-          success: false,
-          error: {
-            code: "FILE_READ_ERROR",
-            message: "File size changed while reading. Retry the operation.",
-            path,
-          },
-        };
-      }
-
-      return {
-        success: true,
-        data: buffer.toString("utf8", 0, offset),
-      };
-    } finally {
-      await file.close();
-    }
-  } catch (error) {
-    const missing =
-      error instanceof Error &&
-      "code" in error &&
-      error.code === "ENOENT";
-
-    return {
-      success: false,
-      error: {
-        code: missing ? missingCode : "FILE_READ_ERROR",
-        message: missing
-          ? "Registry file not found."
-          : "Unable to read registry file.",
-        path,
-      },
-    };
-  }
-}
 
 export async function loadManifest(
   root: string,
   packageId: string,
 ): Promise<RegistryResult<PackageManifest>> {
   if (!isValidPackageId(packageId)) {
-    return {
-      success: false,
-      error: {
-        code: "INVALID_PACKAGE_ID",
-        message: "Invalid package identifier.",
-        path: packageId,
-      },
-    };
+    return registryFailure("INVALID_PACKAGE_ID", packageId, "Invalid package identifier.");
   }
 
   return readManifest(root, packageId, "PACKAGE_NOT_FOUND", validateManifest);
@@ -188,10 +37,7 @@ export async function loadHarnessManifest(
   id: string,
 ): Promise<RegistryResult<HarnessManifest>> {
   if (!isValidHarnessId(id)) {
-    return {
-      success: false,
-      error: { code: "INVALID_HARNESS_ID", message: "Invalid harness identifier.", path: id },
-    };
+    return registryFailure("INVALID_HARNESS_ID", id, "Invalid harness identifier.");
   }
 
   return readManifest(root, id, "HARNESS_NOT_FOUND", validateHarnessManifest);
@@ -211,26 +57,16 @@ async function readManifest<T extends PackageManifest | HarnessManifest>(
   const parsed = parseYaml(file.data);
   const manifest = parsed.success ? validate(parsed.data) : parsed;
   if (!manifest.success) {
-    return {
-      success: false,
-      error: {
-        code: "INVALID_MANIFEST",
-        message: parsed.success ? "Manifest failed validation." : "Failed to parse manifest.",
-        path,
-        details: manifest.errors,
-      },
-    };
+    return registryFailure(
+      "INVALID_MANIFEST",
+      path,
+      parsed.success ? "Manifest failed validation." : "Failed to parse manifest.",
+      manifest.errors,
+    );
   }
 
   if (manifest.data.id !== id) {
-    return {
-      success: false,
-      error: {
-        code: "INVALID_MANIFEST",
-        message: "Manifest ID does not match the requested directory.",
-        path,
-      },
-    };
+    return registryFailure("INVALID_MANIFEST", path, "Manifest ID does not match the requested directory.");
   }
 
   return manifest;
@@ -243,24 +79,17 @@ export async function loadHarness(
   const manifest = await loadHarnessManifest(root, id);
   if (!manifest.success) return manifest;
 
+  const directory = id.split("/");
   const files = Object.entries(manifest.data.components);
   const documents: Record<string, unknown> = {};
   for (const [name, filename] of files) {
-    const segments = [...id.split("/"), ...filename.split("/")];
+    const segments = [...directory, ...filename.split("/")];
     const file = await readRegistryFile(root, segments, "COMPONENT_NOT_FOUND");
     if (!file.success) return file;
 
     const parsed = parseYaml(file.data);
     if (!parsed.success) {
-      return {
-        success: false,
-        error: {
-          code: "INVALID_COMPONENT",
-          message: `Failed to parse ${name}.`,
-          path: segments.join("/"),
-          details: parsed.errors,
-        },
-      };
+      return registryFailure("INVALID_COMPONENT", segments.join("/"), `Failed to parse ${name}.`, parsed.errors);
     }
     documents[name] = parsed.data;
   }
@@ -269,15 +98,12 @@ export async function loadHarness(
   if (!components.success) {
     const first = components.errors[0]?.path.split("/")[1];
     const file = files.find(([name]) => name === first);
-    return {
-      success: false,
-      error: {
-        code: "INVALID_COMPONENT",
-        message: "Harness components failed validation.",
-        path: file ? `${id}/${file[1]}` : id,
-        details: components.errors,
-      },
-    };
+    return registryFailure(
+      "INVALID_COMPONENT",
+      file ? `${id}/${file[1]}` : id,
+      "Harness components failed validation.",
+      components.errors,
+    );
   }
 
   return { success: true, data: { manifest: manifest.data, ...components.data } };
@@ -289,28 +115,18 @@ export async function loadRule(
   ruleId: string,
 ): Promise<RegistryResult<EngineeringRule>> {
   if (!isValidRuleId(ruleId)) {
-    return {
-      success: false,
-      error: {
-        code: "INVALID_RULE_ID",
-        message: "Invalid rule identifier.",
-        path: ruleId,
-      },
-    };
+    return registryFailure("INVALID_RULE_ID", ruleId, "Invalid rule identifier.");
   }
 
   const manifest = await loadManifest(root, packageId);
   if (!manifest.success) return manifest;
 
   if (!manifest.data.rules.includes(ruleId)) {
-    return {
-      success: false,
-      error: {
-        code: "RULE_NOT_FOUND",
-        message: "Rule is not declared in the package manifest.",
-        path: `${packageId}/rules/${ruleId}.yaml`,
-      },
-    };
+    return registryFailure(
+      "RULE_NOT_FOUND",
+      `${packageId}/rules/${ruleId}.yaml`,
+      "Rule is not declared in the package manifest.",
+    );
   }
 
   return readDeclaredRule(root, packageId, ruleId);
@@ -329,26 +145,16 @@ async function readDeclaredRule(
   const parsed = parseYaml(file.data);
   const rule = parsed.success ? validateRule(parsed.data) : parsed;
   if (!rule.success) {
-    return {
-      success: false,
-      error: {
-        code: "INVALID_RULE",
-        message: parsed.success ? "Rule failed validation." : "Failed to parse rule.",
-        path,
-        details: rule.errors,
-      },
-    };
+    return registryFailure(
+      "INVALID_RULE",
+      path,
+      parsed.success ? "Rule failed validation." : "Failed to parse rule.",
+      rule.errors,
+    );
   }
 
   if (rule.data.id !== ruleId) {
-    return {
-      success: false,
-      error: {
-        code: "INVALID_RULE",
-        message: "Rule ID does not match the requested rule.",
-        path,
-      },
-    };
+    return registryFailure("INVALID_RULE", path, "Rule ID does not match the requested rule.");
   }
 
   return rule;
@@ -362,14 +168,11 @@ export async function loadPackage(
   if (!manifest.success) return manifest;
 
   if (manifest.data.rules.length > MAX_RULES_PER_LOAD) {
-    return {
-      success: false,
-      error: {
-        code: "REGISTRY_LIMIT_EXCEEDED",
-        message: `A full package load supports up to ${MAX_RULES_PER_LOAD} rules.`,
-        path: `${packageId}/manifest.yaml`,
-      },
-    };
+    return registryFailure(
+      "REGISTRY_LIMIT_EXCEEDED",
+      `${packageId}/manifest.yaml`,
+      `A full package load supports up to ${MAX_RULES_PER_LOAD} rules.`,
+    );
   }
 
   const rules: EngineeringRule[] = [];

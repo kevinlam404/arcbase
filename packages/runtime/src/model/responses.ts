@@ -1,13 +1,9 @@
-import type { ModelIncompleteReason, ModelPricing, ModelProvider, ModelProviderResult, ModelRequest, ModelToolCall } from "./provider.js";
-import { hasSensitiveModelInput, isRecord, readModelUsage, SensitiveModelInputError } from "./provider.js";
+import type { ModelIncompleteReason, ModelPricing, ModelProvider, ModelProviderOptions, ModelProviderResult, ModelRequest, ModelToolCall } from "./provider.js";
+import { createModelTransport } from "./transport.js";
+import { isRecord, readModelUsage, SensitiveModelInputError } from "./provider.js";
 import { modelCost } from "./cost.js";
 
-export interface ResponsesProviderOptions {
-  readonly apiKey: string;
-  readonly model: string;
-  readonly pricing?: ModelPricing;
-  readonly fetch?: typeof globalThis.fetch;
-}
+export interface ResponsesProviderOptions extends ModelProviderOptions {}
 
 const endpoints = {
   openai: "https://api.openai.com/v1/responses",
@@ -118,7 +114,7 @@ export function createResponsesProvider(provider: ResponsesProvider, options: Re
     throw new TypeError("Choose a Grok model with a supported billing limit.");
   }
   const pricing = options.pricing && Object.freeze({ ...options.pricing });
-  const encodedKey = JSON.stringify(apiKey).slice(1, -1);
+  const { post, serialize } = createModelTransport(transport, apiKey, { Authorization: `Bearer ${apiKey}` });
   const responsesUrl = endpoints[provider];
   function requestBody(request: ModelRequest) {
     const input = request.input.map(part => ({ role: "user", content: part.text }));
@@ -149,30 +145,6 @@ export function createResponsesProvider(provider: ResponsesProvider, options: Re
       };
     }
   }
-  function serialize(request: ModelRequest, body: object) {
-    const payload = JSON.stringify(body);
-    if (hasSensitiveModelInput(request) || payload.includes(encodedKey)) throw new SensitiveModelInputError();
-    return payload;
-  }
-
-  async function post(url: string, body: string, signal: AbortSignal) {
-    signal.throwIfAborted();
-    const response = await transport(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body,
-      redirect: "error",
-      signal,
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      return { status: response.status, ok: false } as const;
-    }
-    const payload: unknown = await response.json().catch(() => undefined);
-    signal.throwIfAborted();
-    return { ok: true, payload } as const;
-  }
-
   return Object.freeze<ModelProvider>({
     ...(pricing && { pricing }),
     ...(maxBillableTokensPerTurn !== undefined && { maxBillableTokensPerTurn }),

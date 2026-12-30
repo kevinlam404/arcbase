@@ -25,3 +25,12 @@ export interface RegistryError {
 }
 
 export type RegistryResult<T> = Result<T, { error: RegistryError }>;
+
+export function registryFailure(
+  code: RegistryErrorCode,
+  path: string,
+  message: string,
+  details?: readonly ValidationError[],
+): RegistryResult<never> {
+  return { success: false, error: { code, message, path, ...(details && { details }) } };
+}

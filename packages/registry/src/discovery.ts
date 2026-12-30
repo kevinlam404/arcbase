@@ -1,7 +1,7 @@
 import { opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { PACKAGE_TYPES, type HarnessManifest, type PackageManifest } from "@arcbase/core";
-import type { RegistryResult } from "./errors.js";
+import { registryFailure, type RegistryResult } from "./errors.js";
 import { loadHarnessManifest, loadManifest } from "./loader.js";
 
 const MAX_DISCOVERY_ENTRIES = 1024;
@@ -29,14 +29,11 @@ async function discover<T>(
       const entries = await opendir(join(root, directory));
       for await (const entry of entries) {
         if (++entriesRead > MAX_DISCOVERY_ENTRIES) {
-          return {
-            success: false,
-            error: {
-              code: "REGISTRY_LIMIT_EXCEEDED",
-              message: `Discovery exceeded ${MAX_DISCOVERY_ENTRIES} directory entries.`,
-              path: directory,
-            },
-          };
+          return registryFailure(
+            "REGISTRY_LIMIT_EXCEEDED",
+            directory,
+            `Discovery exceeded ${MAX_DISCOVERY_ENTRIES} directory entries.`,
+          );
         }
 
         if (atRoot && !types.includes(entry.name)) continue;
@@ -44,10 +41,7 @@ async function discover<T>(
 
         const path = atRoot ? entry.name : `${directory}/${entry.name}`;
         if (entry.isSymbolicLink()) {
-          return {
-            success: false,
-            error: { code: "UNSAFE_PATH", message: "Symbolic links are not allowed.", path },
-          };
+          return registryFailure("UNSAFE_PATH", path, "Symbolic links are not allowed.");
         }
 
         if (!entry.isDirectory()) continue;
@@ -55,14 +49,7 @@ async function discover<T>(
         else ids.push(path);
       }
     } catch {
-      return {
-        success: false,
-        error: {
-          code: "FILE_READ_ERROR",
-          message: "Unable to list registry directory.",
-          path: directory,
-        },
-      };
+      return registryFailure("FILE_READ_ERROR", directory, "Unable to list registry directory.");
     }
   }
 

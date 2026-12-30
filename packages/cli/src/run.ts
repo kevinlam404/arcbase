@@ -4,6 +4,7 @@ import {
   type CommandSandbox, type ModelProvider, type RequestApproval, type TaskWorktree,
 } from "@arcbase/runtime";
 import { CodingInstallationError, installCoding, loadInstalledCoding } from "./install.js";
+import { defaultProvider, providers } from "./providers.js";
 
 const usage = `Usage: arcbase install coding
        arcbase run coding --task "Describe the change"
@@ -13,9 +14,8 @@ Install places the bundled coding harness in .arcbase/harness/coding.
 The unified patch goes to stdout. Verification and the review worktree path go to stderr.
 
 Configuration:
-  ARCBASE_PROVIDER (openai by default, or gemini, anthropic, grok, kimi, muse, or deepseek)
-  OPENAI_API_KEY, GEMINI_API_KEY, ANTHROPIC_API_KEY, XAI_API_KEY, MOONSHOT_API_KEY,
-  META_API_KEY, or DEEPSEEK_API_KEY for the selected provider
+  ARCBASE_PROVIDER (default ${defaultProvider})
+${Array.from(providers, ([name, provider]) => "    " + name + " uses " + provider.key).join("\n")}
   ARCBASE_MODEL (exact model ID for the selected provider)
   ARCBASE_INPUT_USD_PER_MILLION, ARCBASE_OUTPUT_USD_PER_MILLION (upper-bound token rates)
   ARCBASE_DOCKER_PATH (absolute CLI path), ARCBASE_DOCKER_IMAGE (local Linux image ID)

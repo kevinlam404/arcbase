@@ -8,7 +8,7 @@ build/
 
 #testing
 /tests/
-converage/
+coverage/
 
 #environment variables
 .env

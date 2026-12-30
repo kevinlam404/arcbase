@@ -1,14 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { containsCredential } from "../sensitive-data.js";
-import type { ModelPricing, ModelProvider, ModelProviderResult, ModelRequest, ModelToolCall } from "./provider.js";
-import { hasSensitiveModelInput, isRecord, readModelUsage, SensitiveModelInputError } from "./provider.js";
+import type { ModelProvider, ModelProviderOptions, ModelProviderResult, ModelRequest, ModelToolCall } from "./provider.js";
+import { createModelTransport } from "./transport.js";
+import { isRecord, readModelUsage, SensitiveModelInputError } from "./provider.js";
 
-export interface GeminiProviderOptions {
-  readonly apiKey: string;
-  readonly model: string;
-  readonly pricing?: ModelPricing;
-  readonly fetch?: typeof globalThis.fetch;
-}
+export interface GeminiProviderOptions extends ModelProviderOptions {}
 
 const safetyStops = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "MODEL_ARMOR"]);
 const standardTiers = new Set<unknown>([undefined, "unspecified", "standard"]);
@@ -143,7 +139,7 @@ export function createGeminiProvider(options: GeminiProviderOptions): ModelProvi
   const pricing = options.pricing && Object.freeze({ ...options.pricing });
   const modelPath = "models/" + model;
   const endpoint = "https://generativelanguage.googleapis.com/v1beta/" + modelPath;
-  const encodedKey = JSON.stringify(apiKey).slice(1, -1);
+  const { post, serialize } = createModelTransport(transport, apiKey, { "x-goog-api-key": apiKey });
   const toolTurns = new WeakMap<readonly ModelToolCall[], GeminiToolTurn>();
   const content = (request: ModelRequest) => {
     return {
@@ -163,41 +159,23 @@ export function createGeminiProvider(options: GeminiProviderOptions): ModelProvi
     };
   };
 
-  async function post(operation: "countTokens" | "generateContent", request: ModelRequest, body: object, signal: AbortSignal) {
-    signal.throwIfAborted();
-    const payload = JSON.stringify(body);
-    if (hasSensitiveModelInput(request) || payload.includes(encodedKey)) throw new SensitiveModelInputError();
-    const response = await transport(endpoint + ":" + operation, {
-      method: "POST",
-      headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
-      body: payload,
-      redirect: "error",
-      signal,
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      return { status: response.status, ok: false } as const;
-    }
-    const data: unknown = await response.json().catch(() => undefined);
-    signal.throwIfAborted();
-    return { data, ok: true } as const;
-  }
-
   return Object.freeze<ModelProvider>({
     ...(pricing && { pricing }),
     async countInputTokens(request, signal) {
+      signal.throwIfAborted();
       const body = { generateContentRequest: { model: modelPath, ...content(request) } };
-      const reply = await post("countTokens", request, body, signal);
-      const count = reply.ok && isRecord(reply.data) ? reply.data.totalTokens : undefined;
+      const reply = await post(endpoint + ":countTokens", serialize(request, body), signal);
+      const count = reply.ok && isRecord(reply.payload) ? reply.payload.totalTokens : undefined;
       const usage = readModelUsage(count, 0, undefined);
       if (!usage) throw new Error("Gemini did not report a valid input token count.");
       return usage.inputTokens;
     },
     async generate(request, signal) {
       try {
-        const reply = await post("generateContent", request, content(request), signal);
+        signal.throwIfAborted();
+        const reply = await post(endpoint + ":generateContent", serialize(request, content(request)), signal);
         if (!reply.ok) return { success: false, error: "PROVIDER_HTTP_ERROR", statusCode: reply.status };
-        const result = parseGeminiResponse(reply.data, toolTurns, pricing ? model : undefined);
+        const result = parseGeminiResponse(reply.payload, toolTurns, pricing ? model : undefined);
         if (!requiresReport(request) || !result.success || result.data.status !== "completed") return result;
         const invalid = { success: false, error: "INVALID_MODEL_RESPONSE", usage: result.data.usage } as const;
         if (result.data.toolCalls.length) return invalid;

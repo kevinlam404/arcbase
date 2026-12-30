@@ -3,9 +3,9 @@ import type { ValidationError } from "./errors.js";
 import {
   isValidHarnessId,
   isValidPackageId,
-  isValidVersion,
   isValidVersionRange,
   validateDependencies,
+  validateVersion,
 } from "./semantics.js";
 
 export type HarnessDocuments = Omit<HarnessComponents, "tools" | "guardrails"> & {
@@ -20,9 +20,7 @@ export function validateHarnessManifestSemantics(manifest: HarnessManifest): Val
   if (!isValidHarnessId(manifest.id)) {
     errors.push({ path: "/id", keyword: "harnessId", message: "Expected harness/<name>." });
   }
-  if (!isValidVersion(manifest.version)) {
-    errors.push({ path: "/version", keyword: "semver", message: "Invalid semantic version." });
-  }
+  validateVersion(manifest.version, errors);
   if (!isValidVersionRange(manifest.requires.runtime)) {
     errors.push({ path: "/requires/runtime", keyword: "versionRange", message: "Invalid runtime range." });
   }

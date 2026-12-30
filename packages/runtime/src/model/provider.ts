@@ -32,6 +32,13 @@ export interface ModelPricing {
   readonly maxOutputUsdPerMillion: number;
 }
 
+export interface ModelProviderOptions {
+  readonly apiKey: string;
+  readonly model: string;
+  readonly pricing?: ModelPricing;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
 export type ModelProviderResult =
   | { readonly success: true; readonly data: ModelReply }
   | {

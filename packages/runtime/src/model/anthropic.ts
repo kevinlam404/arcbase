@@ -1,12 +1,8 @@
-import type { ModelPricing, ModelProvider, ModelProviderResult, ModelRequest, ModelToolCall } from "./provider.js";
-import { hasSensitiveModelInput, isRecord, readModelUsage, SensitiveModelInputError } from "./provider.js";
+import type { ModelProvider, ModelProviderOptions, ModelProviderResult, ModelRequest, ModelToolCall } from "./provider.js";
+import { createModelTransport } from "./transport.js";
+import { isRecord, readModelUsage, SensitiveModelInputError } from "./provider.js";
 
-export interface AnthropicProviderOptions {
-  readonly apiKey: string;
-  readonly model: string;
-  readonly pricing?: ModelPricing;
-  readonly fetch?: typeof globalThis.fetch;
-}
+export interface AnthropicProviderOptions extends ModelProviderOptions {}
 
 function anthropicUsage(raw: Record<string, unknown>) {
   const usage = readModelUsage(raw.input_tokens, raw.output_tokens, undefined);
@@ -77,7 +73,9 @@ export function createAnthropicProvider(options: AnthropicProviderOptions): Mode
   }
   const pricing = options.pricing && Object.freeze({ ...options.pricing });
   const endpoint = "https://api.anthropic.com/v1/messages";
-  const encodedKey = JSON.stringify(apiKey).slice(1, -1);
+  const { post, serialize } = createModelTransport(transport, apiKey, {
+    "x-api-key": apiKey, "anthropic-version": "2023-06-01",
+  });
   const message = (request: ModelRequest) => ({
     model,
     system: request.instructions,
@@ -87,31 +85,12 @@ export function createAnthropicProvider(options: AnthropicProviderOptions): Mode
     })) }),
   });
 
-  async function post(url: string, request: ModelRequest, body: object, signal: AbortSignal) {
-    signal.throwIfAborted();
-    const payload = JSON.stringify(body);
-    if (hasSensitiveModelInput(request) || payload.includes(encodedKey)) throw new SensitiveModelInputError();
-    const response = await transport(url, {
-      method: "POST",
-      headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
-      body: payload,
-      redirect: "error",
-      signal,
-    });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      return { ok: false, status: response.status } as const;
-    }
-    const data: unknown = await response.json().catch(() => undefined);
-    signal.throwIfAborted();
-    return { ok: true, data } as const;
-  }
-
   return Object.freeze<ModelProvider>({
     ...(pricing && { pricing }),
     async countInputTokens(request, signal) {
-      const response = await post(endpoint + "/count_tokens", request, message(request), signal);
-      const usage = response.ok && isRecord(response.data) && readModelUsage(response.data.input_tokens, 0, undefined);
+      signal.throwIfAborted();
+      const response = await post(endpoint + "/count_tokens", serialize(request, message(request)), signal);
+      const usage = response.ok && isRecord(response.payload) && readModelUsage(response.payload.input_tokens, 0, undefined);
       if (!usage || !usage.inputTokens) throw new Error("Anthropic did not report a valid input token estimate.");
       const estimate = usage.inputTokens;
       // Claude's count is an estimate. Leave headroom until the runtime settles actual usage.
@@ -121,13 +100,14 @@ export function createAnthropicProvider(options: AnthropicProviderOptions): Mode
     },
     async generate(request, signal) {
       try {
-        const response = await post(endpoint, request, {
+        signal.throwIfAborted();
+        const response = await post(endpoint, serialize(request, {
           ...message(request),
           max_tokens: request.maxOutputTokens,
           ...(pricing && { service_tier: "standard_only" }),
-        }, signal);
+        }), signal);
         if (!response.ok) return { success: false, error: "PROVIDER_HTTP_ERROR", statusCode: response.status };
-        return parseMessage(response.data, pricing ? model : undefined);
+        return parseMessage(response.payload, pricing ? model : undefined);
       } catch (error) {
         return { success: false, error: error instanceof SensitiveModelInputError ? "SENSITIVE_CONTEXT" : "PROVIDER_REQUEST_FAILED" };
       }

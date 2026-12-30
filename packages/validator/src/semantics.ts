@@ -1,11 +1,6 @@
 import semver from "semver";
 
-import { PACKAGE_TYPES } from "@arcbase/core";
-
-import type {
-  PackageManifest,
-  EngineeringRule,
-} from "@arcbase/core";
+import { PACKAGE_TYPES, type EngineeringRule, type PackageManifest } from "@arcbase/core";
 
 import type { ValidationError } from "./errors.js";
 
@@ -33,12 +28,10 @@ export function isValidRuleId(id: string): boolean {
   return RULE_ID_PATTERN.test(id);
 }
 
-export function isValidVersion(version: string): boolean {
-  return (
-    version === version.trim() &&
-    /^\d/.test(version) &&
-    semver.valid(version) !== null
-  );
+export function validateVersion(version: string, errors: ValidationError[]): void {
+  if (version !== version.trim() || !/^\d/.test(version) || semver.valid(version) === null) {
+    errors.push({ path: "/version", message: "Invalid semantic version.", keyword: "semver" });
+  }
 }
 
 export function isValidVersionRange(version: string): boolean {
@@ -64,13 +57,7 @@ export function validateManifestSemantics(
     });
   }
 
-  if (!isValidVersion(manifest.version)) {
-    errors.push({
-      path: "/version",
-      message: "Invalid semantic version.",
-      keyword: "semver",
-    });
-  }
+  validateVersion(manifest.version, errors);
 
   for (const [index, id] of manifest.rules.entries()) {
     if (!isValidRuleId(id)) {
@@ -165,13 +152,7 @@ export function validateRuleSemantics(
     });
   }
 
-  if (!isValidVersion(rule.version)) {
-    errors.push({
-      path: "/version",
-      message: "Invalid semantic version.",
-      keyword: "semver",
-    });
-  }
+  validateVersion(rule.version, errors);
 
   return errors;
 }

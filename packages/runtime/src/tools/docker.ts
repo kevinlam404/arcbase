@@ -90,16 +90,16 @@ export function createDockerSandbox({
     return stdout.trim();
   }
 
-  async function recoverContainerId(name: string) {
+  async function findContainerByName(name: string) {
     for (const backoff of [0, 100, 300, 900]) {
       if (backoff) await delay(backoff);
       const found = await control([
         "container", "ls", "--all", "--no-trunc", "--filter", "name=^/" + name + "$", "--format", "{{.ID}}",
       ]);
       if (/^[a-f0-9]{64}$/.test(found)) return found;
-      if (found) break;
+      if (found) throw new ToolRequestError("SANDBOX_CLEANUP_FAILED");
     }
-    throw new ToolRequestError("SANDBOX_CLEANUP_FAILED");
+    return undefined;
   }
 
   async function stopped(id: string) {
@@ -143,8 +143,13 @@ export function createDockerSandbox({
     return json;
   }
 
-  async function recoverOne(lease: ContainerLease) {
-    const id = lease.containerId ?? await recoverContainerId(lease.name);
+  async function recoverOne(lease: NonNullable<ReturnType<typeof reclaimContainer>>) {
+    if (!("containerId" in lease)) {
+      if (await findContainerByName(lease.name)) throw new ToolRequestError("RECOVERY_REQUIRED");
+      return "missing";
+    }
+    const id = lease.containerId ?? await findContainerByName(lease.name);
+    if (!id) return "missing";
     if (lease.containerId) {
       const found = await control([
         "container", "ls", "--all", "--no-trunc", "--filter", "id=" + id, "--format", "{{.ID}}",
@@ -310,7 +315,7 @@ export function createDockerSandbox({
       } finally {
         let resolved = false;
         try {
-          if (creationPending) id = await recoverContainerId(name);
+          if (creationPending) id = await findContainerByName(name);
           if (id) {
             if (!verifiedOwner) await inspectOwned(lease, id);
             if (!lease.containerId) lease.bind(id);
@@ -320,6 +325,7 @@ export function createDockerSandbox({
           }
           resolved = true;
         } catch {
+          initialized = false;
           throw new ToolRequestError("SANDBOX_CLEANUP_FAILED");
         } finally {
           try {

@@ -20,7 +20,8 @@ export function ownershipRecords(directory: string) {
 }
 
 function lock(path: string) {
-  const stat = lstatSync(path);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
   if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid container record");
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
   const db = new DatabaseSync(path);
@@ -120,14 +121,18 @@ function lease(db: DatabaseSync, path: string, owner: Owner, containerId: string
 
 export type ContainerLease = ReturnType<typeof lease>;
 
+const createOwnership = "CREATE TABLE ownership(sessionId TEXT, image TEXT, graceMs INTEGER, containerId TEXT) STRICT";
+
 export function reserveContainer(directory: string, owner: Owner) {
   const path = join(directory, owner.processId + ".sqlite");
   closeSync(openSync(path, "wx", 0o600));
   const db = lock(path);
   if (!db) throw new Error("Container record busy");
   try {
-    db.exec("CREATE TABLE ownership(sessionId TEXT, image TEXT, graceMs INTEGER, containerId TEXT) STRICT");
+    db.exec("BEGIN EXCLUSIVE");
+    db.exec(createOwnership);
     db.prepare("INSERT INTO ownership VALUES (?, ?, ?, NULL)").run(owner.sessionId, owner.image, owner.graceMs);
+    db.exec("COMMIT");
     return lease(db, path, owner, null);
   } catch (error) {
     db.close();
@@ -138,9 +143,23 @@ export function reserveContainer(directory: string, owner: Owner) {
 export function reclaimContainer(directory: string, processId: string) {
   const path = join(directory, processId + ".sqlite");
   const db = lock(path);
-  if (!db) return;
+  if (!db) return db;
   let closed = false;
   try {
+    if (db.prepare("PRAGMA schema_version").get()?.schema_version === 0 &&
+        !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
+      return {
+        name: "arcbase-" + processId,
+        close(missing: boolean) {
+          try {
+            if (missing) db.exec(createOwnership);
+          } finally {
+            db.close();
+          }
+          if (missing) removeRecord(path);
+        },
+      };
+    }
     const row = db.prepare("SELECT * FROM ownership").get();
     if (!row) {
       const remove = !pendingAcknowledgement(db, true);

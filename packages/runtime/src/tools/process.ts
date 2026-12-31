@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ToolRequestError, type ToolError } from "../execution.js";
 import type { HarnessSession } from "../session.js";
-import type { SandboxProgress, SandboxRequest, SandboxResult } from "./sandbox.js";
+import type { CommandSandbox, SandboxProgress, SandboxRequest, SandboxResult } from "./sandbox.js";
 
 type ProcessState = "preparing" | SandboxProgress["state"] | "completed" | "failed" |
   "timed-out" | "cancelled" | "cleanup-failed";
@@ -10,8 +10,8 @@ interface ProcessRecord {
   id: string;
   command: string;
   state: ProcessState;
-  containerName?: string;
-  containerId?: string;
+  resourceName?: string;
+  resourceId?: string;
   termination?: NonNullable<SandboxProgress["termination"]>;
   startedAt: number;
   finishedAt?: number;
@@ -52,9 +52,9 @@ function holdsSlot(record: ProcessRecord) {
   return false;
 }
 
-export function listProcesses(session: HarnessSession): readonly ProcessSnapshot[] {
+export function listProcesses(owner: HarnessSession | CommandSandbox): readonly ProcessSnapshot[] {
   const now = Date.now();
-  return Object.freeze((records.get(session) ?? []).map(record => {
+  return Object.freeze((records.get(owner) ?? []).map(record => {
     const held = holdsSlot(record);
     return Object.freeze({
       ...record,
@@ -87,8 +87,8 @@ export async function trackProcess<T extends SandboxResult>(
     if (record.finishedAt !== undefined || phases.indexOf(progress.state) <= phases.indexOf(record.state)) return;
     record.state = progress.state;
     if (progress.termination) record.termination = progress.termination;
-    if (progress.containerName) record.containerName = progress.containerName;
-    if (progress.containerId) record.containerId = progress.containerId;
+    if (progress.resourceName) record.resourceName = progress.resourceName;
+    if (progress.resourceId) record.resourceId = progress.resourceId;
   }
 
   const sessionId = sessionIds.get(owner) ?? randomUUID();

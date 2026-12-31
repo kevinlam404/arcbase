@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline/promises";
-import { createDockerSandbox, type RequestApproval } from "@arcbase/runtime";
+import type { RequestApproval } from "@arcbase/runtime";
+import { createDockerSandbox } from "@arcbase/sandbox-docker";
 import { defaultProvider, providers } from "./providers.js";
 import { runCli, RunConfigurationError } from "./run.js";
 

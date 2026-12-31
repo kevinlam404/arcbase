@@ -1,15 +1,18 @@
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { aborted, isDeepStrictEqual, promisify } from "node:util";
-import { ToolRequestError } from "../execution.js";
-import { claimProcessSlot, trackProcess } from "./process.js";
-import { acknowledgeCleanup, ownershipRecords, reclaimContainer, reserveContainer, type ContainerLease } from "./ownership.js";
-import type { CommandSandbox, SandboxProgress, SandboxRequest, SandboxSnapshot } from "./sandbox.js";
+import {
+  claimProcessSlot, restrictedPathMatcher, ToolRequestError, trackProcess,
+  type CommandSandbox, type SandboxProgress, type SandboxRequest, type SandboxSnapshot,
+} from "@arcbase/runtime/sandbox";
+import {
+  acknowledgeCleanup, ownershipDirectory, ownershipRecords, reclaimContainer, reserveContainer, type ContainerLease,
+} from "./ownership.js";
 
 const docker = promisify(execFile);
 const workspace = "rw,exec,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700";
@@ -17,6 +20,15 @@ const temporary = "rw,noexec,nosuid,nodev,size=128m,mode=1777";
 const user = "1000:1000";
 const node = "/usr/local/bin/node";
 const startedHeader = Buffer.from("arcbase:started\n");
+
+function checkedSnapshot(snapshot: SandboxSnapshot, deniedPaths: readonly string[]): SandboxSnapshot {
+  const denied = restrictedPathMatcher(deniedPaths);
+  const entries = snapshot.entries.map(({ path, executable, content }) => {
+    if (denied(path)) throw new ToolRequestError("POLICY_DENIED");
+    return { path, executable, content };
+  });
+  return { digest: snapshot.digest, entries };
+}
 
 async function* snapshotLines(snapshot: SandboxSnapshot, signal: AbortSignal) {
   for (const { path, executable, content } of snapshot.entries) {
@@ -81,7 +93,7 @@ export function createDockerSandbox({
     env: { SystemRoot: process.env.SystemRoot, DOCKER_CONFIG: join(tmpdir(), "arcbase-" + randomUUID()) },
   };
   const host = ["--host", endpoint];
-  const directory = join(stateDirectory, createHash("sha256").update(endpoint).digest("hex"));
+  const directory = ownershipDirectory(stateDirectory, endpoint);
 
   async function control(args: string[], signal?: AbortSignal, timeout = 10000) {
     const { stdout } = await docker(dockerPath, [...host, ...args], {
@@ -214,6 +226,7 @@ export function createDockerSandbox({
         return trackProcess(backend, request, signal, progress => backend.execute(request, signal, progress));
       }
       signal.throwIfAborted();
+      const snapshot = checkedSnapshot(request.snapshot, request.deniedReadPaths);
       const timeout = AbortSignal.timeout(request.commandTimeoutMs);
       const stop = AbortSignal.any([signal, timeout]);
       let lease: ContainerLease;
@@ -228,13 +241,13 @@ export function createDockerSandbox({
         throw new ToolRequestError(timeout.aborted ? "COMMAND_TIMEOUT" : "SANDBOX_UNAVAILABLE");
       }
       const { name } = lease;
-      const args = ["--input-type=module", "-e", runner, "--", request.snapshot.digest,
+      const args = ["--input-type=module", "-e", runner, "--", snapshot.digest,
         request.executable, ...request.args];
       let id: string | undefined;
       let creationPending = true;
       let verifiedOwner = false;
       let mayBeRunning = false;
-      report({ state: "creating", containerName: name });
+      report({ state: "creating", resourceName: name });
       try {
         const created = await control([
           "create", "--name", name, "--pull=never", "--interactive", "--init", "--network=none",
@@ -250,11 +263,11 @@ export function createDockerSandbox({
         creationPending = false;
         lease.bind(id);
         stop.throwIfAborted();
-        report({ state: "verifying", containerId: id });
+        report({ state: "verifying", resourceId: id });
         const inspected = await inspectOwned(lease, id, stop);
         verifiedOwner = true;
         verifyContainer(inspected, image, args);
-        report({ state: "starting", containerId: id });
+        report({ state: "starting", resourceId: id });
         mayBeRunning = true;
         const child = spawn(dockerPath, [...host, "start", "--attach", "--interactive", id], {
           ...options, signal: stop, killSignal: "SIGKILL", stdio: "pipe",
@@ -293,7 +306,8 @@ export function createDockerSandbox({
           child.once("error", reject);
           child.once("close", resolve);
         });
-        const [code] = await Promise.all([finished, pipeline(snapshotLines(request.snapshot, stop), child.stdin, { signal: stop })]);
+        const input = snapshotLines(snapshot, stop);
+        const [code] = await Promise.all([finished, pipeline(input, child.stdin, { signal: stop })]);
         verifiedOwner = false;
         const { State } = JSON.parse(await inspectOwned(lease, id, stop));
         verifiedOwner = true;
@@ -320,7 +334,7 @@ export function createDockerSandbox({
             if (!verifiedOwner) await inspectOwned(lease, id);
             if (!lease.containerId) lease.bind(id);
             const termination = mayBeRunning ? await terminate(id, lease.graceMs, report) : undefined;
-            report({ state: "cleaning", containerId: id, ...(termination && { termination }) });
+            report({ state: "cleaning", resourceId: id, ...(termination && { termination }) });
             await control(["rm", "--volumes", id]);
           }
           resolved = true;

@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const recordExtension = ".sqlite";
+const recordFilenameBytes = 36 + recordExtension.length;
+const windowsSqlitePathBytes = 1024;
 
 interface Owner {
   sessionId: string;
@@ -12,11 +16,25 @@ interface Owner {
   graceMs: number;
 }
 
+function recordPath(directory: string, processId: string) {
+  return join(directory, processId + recordExtension);
+}
+
+export function ownershipDirectory(stateDirectory: string, endpoint: string) {
+  const directory = join(stateDirectory, createHash("sha256").update(endpoint).digest("hex"));
+  if (process.platform === "win32" && Buffer.byteLength(directory) + 1 + recordFilenameBytes > windowsSqlitePathBytes) {
+    throw new RangeError("Choose a shorter Docker state directory for SQLite ownership records.");
+  }
+  return directory;
+}
+
 export function ownershipRecords(directory: string) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!lstatSync(directory).isDirectory()) throw new Error("Invalid container state directory");
-  return readdirSync(directory).filter(file => file.endsWith(".sqlite") && uuid.test(file.slice(0, -7)))
-    .map(file => file.slice(0, -7));
+  return readdirSync(directory)
+    .filter(file => file.endsWith(recordExtension))
+    .map(file => file.slice(0, -recordExtension.length))
+    .filter(id => uuid.test(id));
 }
 
 function lock(path: string) {
@@ -24,7 +42,7 @@ function lock(path: string) {
   if (!stat) return null;
   if (!stat.isFile() || stat.nlink !== 1) throw new Error("Invalid container record");
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
-  const db = new DatabaseSync(path);
+  const db = new DatabaseSync(toNamespacedPath(path));
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT");
     return db;
@@ -60,7 +78,7 @@ function removeRecord(path: string) {
 }
 
 export function acknowledgeCleanup(directory: string, processId: string, sessionId: string) {
-  const path = join(directory, processId + ".sqlite");
+  const path = recordPath(directory, processId);
   let confirmed = false;
   try {
     const db = lock(path);
@@ -124,7 +142,7 @@ export type ContainerLease = ReturnType<typeof lease>;
 const createOwnership = "CREATE TABLE ownership(sessionId TEXT, image TEXT, graceMs INTEGER, containerId TEXT) STRICT";
 
 export function reserveContainer(directory: string, owner: Owner) {
-  const path = join(directory, owner.processId + ".sqlite");
+  const path = recordPath(directory, owner.processId);
   closeSync(openSync(path, "wx", 0o600));
   const db = lock(path);
   if (!db) throw new Error("Container record busy");
@@ -141,7 +159,7 @@ export function reserveContainer(directory: string, owner: Owner) {
 }
 
 export function reclaimContainer(directory: string, processId: string) {
-  const path = join(directory, processId + ".sqlite");
+  const path = recordPath(directory, processId);
   const db = lock(path);
   if (!db) return db;
   let closed = false;

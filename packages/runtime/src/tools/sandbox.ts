@@ -1,3 +1,7 @@
+export { ToolRequestError } from "../execution.js";
+export { restrictedPathMatcher } from "./paths.js";
+export { claimProcessSlot, trackProcess } from "./process.js";
+
 export interface SandboxRequest {
   readonly command: string;
   readonly executable: string;
@@ -36,8 +40,8 @@ export interface SandboxResult {
 export interface SandboxProgress {
   readonly state: "creating" | "verifying" | "starting" | "running" | "terminating" | "forcing" | "cleaning";
   readonly termination?: "graceful" | "forced" | "already-stopped";
-  readonly containerName?: string;
-  readonly containerId?: string;
+  readonly resourceName?: string;
+  readonly resourceId?: string;
 }
 
 export interface CommandSandbox {

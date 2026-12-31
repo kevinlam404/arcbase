@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { closeSync, lstatSync, mkdirSync, openSync, realpathSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
-import { join } from "node:path";
+import { join, toNamespacedPath } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ToolRequestError } from "../execution.js";
@@ -62,7 +62,7 @@ export function openJournal(root: string, created: BigIntStats, commit: string, 
   };
   verify();
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
-  const db: DatabaseSync = new DatabaseSync(file);
+  const db: DatabaseSync = new DatabaseSync(toNamespacedPath(file));
   try {
     db.exec("PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT;");
     const owner = JSON.stringify([root, identity(created), commit]);

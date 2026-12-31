@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const internalNames = ["core", "registry", "runtime", "validator"];
+const internalNames = ["core", "registry", "runtime", "sandbox-docker", "validator"];
 const packages = await Promise.all(["cli", ...internalNames].map(async name => {
   const directory = join(root, "packages", name);
   return { directory, manifest: await readManifest(directory) };
@@ -72,7 +72,8 @@ try {
     "bin/arcbase.mjs",
     "LICENSE",
     "dist/registry/harness/coding/manifest.yaml",
-    "node_modules/@arcbase/runtime/dist/tools/docker-runner.js",
+    "node_modules/@arcbase/sandbox-docker/dist/docker-runner.js",
+    "node_modules/@arcbase/sandbox-docker/dist/ownership.js",
     "node_modules/@arcbase/validator/dist/schemas/harness/manifest.schema.json",
     ...bundled.map(({ manifest }) => `node_modules/${manifest.name}/dist/index.js`),
   ]) {

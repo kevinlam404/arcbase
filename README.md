@@ -117,16 +117,17 @@ During a coding run, the agent can delegate a focused question to a read-only ex
 | [`packages/core`](packages/core) | Shared harness contracts |
 | [`packages/registry`](packages/registry) and [`packages/validator`](packages/validator) | Harness loading and validation |
 | [`packages/runtime`](packages/runtime) | Agent loop, tools, policy, context, memory, and verification |
+| [`packages/sandbox-docker`](packages/sandbox-docker) | Isolated Docker execution, container ownership, and crash recovery |
 | [`packages/cli`](packages/cli) | Installation, execution, and CLI entry point |
 | [`registry/harness/coding`](registry/harness/coding) | Bundled coding harness |
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm test
+pnpm build
 pnpm typecheck
 ```
 
-For a behavior change, include focused tests alongside the code. For a packaging or sandbox change, verify the workflow from a disposable Git project.
+The local `tests/` directory is excluded from Git. Run `pnpm test` if you have the local suite. For packaging or sandbox changes, verify the workflow in a disposable Git project.
 
 ## License
 

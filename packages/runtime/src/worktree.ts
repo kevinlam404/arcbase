@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { ToolRequestError, type RequestApproval } from "./execution.js";
 import { createWorktreeChanges } from "./tools/modifications.js";
 import type { HarnessSession } from "./session.js";
-import { globName, pathMatcher, validPathPart } from "./tools/paths.js";
+import { restrictedPathMatcher } from "./tools/paths.js";
 import type { SandboxSnapshot } from "./tools/sandbox.js";
 
 export type TaskWorktree = Awaited<ReturnType<typeof createTaskWorktree>>;
@@ -175,7 +175,7 @@ async function hasChanges(root: string, includeIgnored: boolean): Promise<boolea
 }
 
 export function workspaceRestrictions(session?: HarnessSession) {
-  const rules = ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.ssh/**"];
+  const rules: string[] = [];
   if (session) {
     const controls = session.harness.guardrails.controls?.filesystem;
     if (!controls || typeof controls !== "object" ||
@@ -186,16 +186,7 @@ export function workspaceRestrictions(session?: HarnessSession) {
     }
     rules.push(...controls.deniedReadPaths, ...controls.deniedWritePaths);
   }
-  const denied = pathMatcher(rules);
-  return (name: string) => {
-    let candidate = "";
-    for (const part of name.split("/")) {
-      if (!validPathPart(part)) return true;
-      candidate += (candidate ? "/" : "") + globName(part);
-      if (denied(candidate)) return true;
-    }
-    return false;
-  };
+  return restrictedPathMatcher(rules);
 }
 
 async function workspaceFilePath(root: string, source: string) {

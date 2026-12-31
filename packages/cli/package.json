@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@arcbase/registry": "workspace:*",
-    "@arcbase/runtime": "workspace:*"
+    "@arcbase/runtime": "workspace:*",
+    "@arcbase/sandbox-docker": "workspace:*"
   }
 }

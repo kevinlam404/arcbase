@@ -3,6 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "paths": {
+      "@arcbase/runtime/sandbox": ["./packages/runtime/src/tools/sandbox.ts"],
       "@arcbase/*": ["./packages/*/src/index.ts"]
     }
   },

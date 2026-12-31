@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, resolve, toNamespacedPath } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { LoadedHarness, MemoryEntry } from "@arcbase/core";
 import type { HistorySummary, MemoryCandidate, SummarySlot } from "./compaction.js";
@@ -81,7 +81,7 @@ export function createSessionMemory(harness: LoadedHarness, options: SessionMemo
     }
     if (!stat.isFile() || stat.nlink !== 1) throw new Error("Expected a regular session memory database.");
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-    const db = new DatabaseSync(databasePath, { readOnly: !write });
+    const db = new DatabaseSync(toNamespacedPath(databasePath), { readOnly: !write });
     try {
       db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000;");
       if (write) {

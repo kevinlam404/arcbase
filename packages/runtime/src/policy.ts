@@ -14,7 +14,26 @@ export function evaluatePolicy(
 ): PolicyEffect {
   const tool = session.tools.find(tool => tool.id === toolId);
   if (!tool?.enabled) return "deny";
+  return matchPolicy(session, toolId, tool.group, actions, true);
+}
 
+export function evaluateVerificationPolicy(
+  session: HarnessSession,
+  toolId: string,
+  actions: readonly string[],
+): PolicyEffect {
+  if (session.readOnly || actions.length !== 1) return "deny";
+  const tool = session.harness.tools.find(tool => tool.id === toolId);
+  return matchPolicy(session, toolId, tool?.group, actions, false);
+}
+
+function matchPolicy(
+  session: HarnessSession,
+  toolId: string,
+  group: string | undefined,
+  actions: readonly string[],
+  requireToolGrant: boolean,
+): PolicyEffect {
   const { policies, defaultEffect } = session.harness.guardrails;
   const requested = new Set(actions);
   const matched = new Set<string>();
@@ -26,7 +45,7 @@ export function evaluatePolicy(
       if (!requested.has(target.id)) continue;
       matched.add(target.id);
     } else {
-      const id = target.type === "tool" ? tool.id : tool.group;
+      const id = target.type === "tool" ? toolId : group;
       if (target.id !== id) continue;
       toolMatched = true;
     }
@@ -35,7 +54,7 @@ export function evaluatePolicy(
     if (decision === "deny") return decision;
   }
 
-  if (!toolMatched || matched.size !== requested.size) return defaultEffect;
+  if ((requireToolGrant && !toolMatched) || matched.size !== requested.size) return defaultEffect;
 
   return decision;
 }

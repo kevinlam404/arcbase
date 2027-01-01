@@ -1,5 +1,5 @@
 import { VERIFICATION_TRIGGERS, type VerificationCheck, type VerificationTrigger } from "@arcbase/core";
-import { createToolExecutor, ToolRequestError, type RequestApproval, type ToolError, type ToolHandler } from "./execution.js";
+import { createVerificationExecutor, ToolRequestError, type RequestApproval, type ToolError, type ToolHandler } from "./execution.js";
 import { sessionChecks, type HarnessSession } from "./session.js";
 import { taskActivity } from "./task.js";
 import { createCommandTool, isSandboxResult, testCommand } from "./tools/command.js";
@@ -163,7 +163,8 @@ export async function runChecks(
     ["test", createCommandTool(session, worktree, source.sandbox, "test")],
   ]);
   const automatic = source.revision !== undefined && trigger !== "before-completion";
-  const execute = createToolExecutor(session, commands, requestApproval, onDispatch, !automatic);
+  const execute = createVerificationExecutor(session, commands, requestApproval, onDispatch, !automatic,
+    new Set(checks.map(check => check.commandId)));
   const results: VerificationResult[] = [];
 
   for (const check of checks) {

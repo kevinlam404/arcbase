@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
+import { isFileReader, isReadOnlyTool } from "@arcbase/core";
 import type { HistorySummary } from "./compaction.js";
 import { completeTask, type CompletionResult } from "./completion.js";
-import { createToolExecutor, type RequestApproval, type ToolError } from "./execution.js";
+import { createToolExecutor, type RequestApproval, type ToolError, type ToolHandler } from "./execution.js";
 import type { HistoryEntry } from "./injection.js";
 import { modelTurnsUsed, runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
 import { isRecord, type ModelIncompleteReason, type ModelProvider, type ModelToolCall } from "./model/provider.js";
 import { containsCredential } from "./sensitive-data.js";
+import { evaluatePolicy } from "./policy.js";
 import { sessionChecks, type HarnessSession } from "./session.js";
 import { taskActivity } from "./task.js";
 import { createCommandTool, testCommand } from "./tools/command.js";
@@ -93,6 +95,9 @@ export async function runAgentLoop(
   input: ModelTurnInput,
   options: AgentLoopOptions = {},
 ): Promise<AgentLoopResult> {
+  if (typeof worktree === "string") {
+    return { success: false, error: "WORKTREE_CONFLICT", turns: 0, summaries: [] };
+  }
   let failure: Extract<CompletionResult, { success: false }> | undefined;
   const result = await runConversation(session, worktree, provider, input, options, async () => {
     const verification = await completeTask(session, worktree, options.sandbox, options.requestApproval);
@@ -108,9 +113,34 @@ export async function runAgentLoop(
   return result.success || !failure ? result : { ...result, verification: failure };
 }
 
+export async function runReadOnlyTask(
+  session: HarnessSession,
+  workspace: string,
+  provider: ModelProvider,
+  input: ModelTurnInput,
+  options: AgentLoopOptions = {},
+): Promise<ConversationSuccess | ConversationFailure> {
+  if (typeof workspace !== "string" || !workspace || !session.readOnly || !session.tools.every(isReadOnlyTool)) {
+    return { success: false, error: "POLICY_DENIED", turns: 0, summaries: [] };
+  }
+  if (sessionChecks(session).some(check => check.required)) {
+    return { success: false, error: "VERIFICATION_REQUIRED", turns: 0, summaries: [] };
+  }
+  return runConversation(session, workspace, provider, input, options, finishReport(session), false);
+}
+
+function finishReport(session: HarnessSession) {
+  return async () => {
+    const stopped = session.task.stopReason();
+    if (stopped) return { kind: "blocked", error: stopped } as const;
+    taskActivity(session.task).finish();
+    return { kind: "complete", details: {} } as const;
+  };
+}
+
 async function runConversation<T extends object>(
   session: HarnessSession,
-  worktree: TaskWorktree,
+  worktree: TaskWorktree | string,
   provider: ModelProvider,
   input: ModelTurnInput,
   options: AgentLoopOptions,
@@ -129,14 +159,20 @@ async function runConversation<T extends object>(
   const stopped = task.stopReason();
   if (stopped) return blocked(stopped);
   if (activity.agentLoop || activity.active || activity.pending || activity.completion || activity.modelTurn) return blocked("TASK_BUSY");
-  if (session.readOnly !== exploring || exploring !== (activity.budgetOwner !== task)) return blocked("POLICY_DENIED");
-  if (!exploring && !ownsCompletion(session, worktree)) return blocked("WORKTREE_CONFLICT");
+  if (exploring !== (activity.budgetOwner !== task)) return blocked("POLICY_DENIED");
+  if (typeof worktree !== "string") {
+    if (exploring !== session.readOnly) return blocked("POLICY_DENIED");
+    if (!exploring && !ownsCompletion(session, worktree)) return blocked("WORKTREE_CONFLICT");
+  }
   if (!input || (input.history !== undefined && !Array.isArray(input.history))) return blocked("INVALID_CONTEXT");
 
   const historySources = session.harness.context.sources.filter(source => source.layer === "history");
   const messageSource = options.historySourceId ?? historySources.find(source => source.id === "session-history")?.id ?? historySources[0]?.id;
   const toolSource = options.toolResultsSourceId ?? historySources.find(source => source.id === "recent-tool-results")?.id ?? messageSource;
-  if (!messageSource || !toolSource || ![messageSource, toolSource].every(id => historySources.some(source => source.id === id))) {
+  const stateless = !historySources.length && session.readOnly && !session.tools.length &&
+    !input.history?.length && !input.requiredToolCallIds?.length && !input.toolCallHistory?.length &&
+    options.historySourceId === undefined && options.toolResultsSourceId === undefined;
+  if (!stateless && ![messageSource, toolSource].every(id => id && historySources.some(source => source.id === id))) {
     return blocked("INVALID_CONTEXT");
   }
   const history: HistoryEntry[] = [...(input.history ?? [])];
@@ -148,21 +184,37 @@ async function runConversation<T extends object>(
 
   activity.agentLoop = "working";
   try {
-    const handlers = await createFileTools(session, worktree);
-    if (!exploring) {
+    let handlers: Map<string, ToolHandler>;
+    try {
+      handlers = session.readOnly && !session.tools.some(tool => isFileReader(tool.id))
+        ? new Map() : await createFileTools(session, worktree);
+    } catch {
+      return blocked(task.stopReason() ?? "TOOL_UNAVAILABLE");
+    }
+    if (!exploring) handlers.set("context_search", createContextSearchTool(session));
+    if (!exploring && typeof worktree !== "string") {
       handlers.set("bash", createCommandTool(session, worktree, sandbox));
       handlers.set("test", createCommandTool(session, worktree, sandbox, "test"));
-      handlers.set("context_search", createContextSearchTool(session));
       handlers.set("context_compact", createContextCompactTool(session));
       if (session.tools.some(tool => tool.id === "delegate" && tool.enabled)) {
         handlers.set("delegate", createDelegateTool(session, worktree, (child, assignment) =>
-          runConversation(child, worktree, provider, { task: assignment }, {}, async () => {
-            taskActivity(child.task).finish();
-            return { kind: "complete", details: {} };
-          }, true)));
+          runConversation(child, worktree, provider, { task: assignment }, {}, finishReport(child), true)));
       }
     }
     const execute = createToolExecutor(session, handlers, requestApproval);
+    if (session.tools.length) {
+      const initial = execute.assembleToolDefinitions();
+      if (!initial.success) return blocked(initial.error);
+      const available = new Set(initial.definitions.map(definition => definition.name));
+      const missing = session.tools.some(tool => {
+        if (available.has(tool.id) || (tool.type === "native" && tool.optional)) return false;
+        const policy = evaluatePolicy(session, tool.id, []);
+        return policy === "allow" || (policy === "require-approval" && !!requestApproval);
+      });
+      if (!available.size || missing) {
+        return blocked("TOOL_UNAVAILABLE");
+      }
+    }
     const automaticChecks = new Set(sessionChecks(session).filter(check => check.required).map(check => check.commandId));
     function requestsVerification(call: ModelToolCall) {
       const { command } = call.arguments;
@@ -181,7 +233,7 @@ async function runConversation<T extends object>(
         ...(toolCallHistory.length && { toolCallHistory }),
       });
       if (!turn.success) {
-        if (turn.error !== "TOOL_UNAVAILABLE" || retriedUnavailableTool || remaining <= 1) return blocked(turn.error);
+        if (!messageSource || turn.error !== "TOOL_UNAVAILABLE" || retriedUnavailableTool || remaining <= 1) return blocked(turn.error);
         retriedUnavailableTool = true;
         turns++;
         toolCallHistory.length = 0;
@@ -198,6 +250,7 @@ async function runConversation<T extends object>(
       if (status === "incomplete") return blocked("MODEL_INCOMPLETE", incompleteReason);
       if (status === "refused") return blocked("MODEL_REFUSED", incompleteReason);
       if (toolCalls.length) {
+        if (!messageSource || !toolSource) return blocked("INVALID_CONTEXT");
         const calls = snapshotCalls(toolCalls, seenCalls);
         if (!calls) return blocked("INVALID_MODEL_RESPONSE");
         if (activity.pendingVerification && calls.every(requestsVerification)) {
@@ -248,11 +301,13 @@ async function runConversation<T extends object>(
         continue;
       }
 
+      if (session.readOnly && !text.trim()) return blocked("INVALID_MODEL_RESPONSE");
       const completion = await finish();
       if (completion.kind === "complete") {
         return { success: true, text, turns, summaries: Object.freeze(summaries), ...completion.details };
       }
       if (completion.kind === "blocked") return blocked(completion.error);
+      if (!messageSource) return blocked("VERIFICATION_REQUIRED");
       delete activity.pendingVerification;
       activity.agentLoop = "working";
       repeatedTurns = 0;

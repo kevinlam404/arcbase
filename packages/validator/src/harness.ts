@@ -1,4 +1,4 @@
-import type { HarnessComponents, HarnessManifest } from "@arcbase/core";
+import { isReadOnlyTool, type HarnessComponents, type HarnessManifest } from "@arcbase/core";
 import type { ValidationError } from "./errors.js";
 import {
   isValidHarnessId,
@@ -51,10 +51,6 @@ export function validateHarnessManifestSemantics(manifest: HarnessManifest): Val
   return errors;
 }
 
-const readOnlyCodingTools = new Set([
-  "read", "list", "grep", "glob", "context_search", "memory_read",
-]);
-
 export function validateHarnessReferences(
   documents: HarnessDocuments,
   harnessId?: string,
@@ -90,8 +86,7 @@ export function validateHarnessReferences(
       const tool = enabled.get(id);
       if (!tool) {
         invalid(path, `Unknown or disabled tool: ${id}.`);
-      } else if (domain.id === "coding" && config.readOnly &&
-                 (tool.type !== "native" || !readOnlyCodingTools.has(id))) {
+      } else if (domain.id === "coding" && config.readOnly && !isReadOnlyTool(tool)) {
         invalid(path, `Tool is not read-only: ${id}.`);
       }
     }

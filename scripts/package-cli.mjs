@@ -3,6 +3,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/p
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { discoverHarnesses } from "../packages/registry/dist/index.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const internalNames = ["core", "registry", "runtime", "sandbox-docker", "validator"];
@@ -68,10 +69,13 @@ try {
     throw new Error("npm pack did not produce the expected CLI archive.");
   }
   const archiveFiles = new Set(packed.files.map(file => file.path));
+  const manifests = await discoverHarnesses(join(root, "registry"));
+  if (!manifests.success || !manifests.data.length) throw new Error("Could not verify the harness registry.");
   for (const path of [
     "bin/arcbase.mjs",
     "LICENSE",
-    "dist/registry/harness/coding/manifest.yaml",
+    ...manifests.data.flatMap(({ id, components }) =>
+      ["manifest.yaml", ...Object.values(components)].map(file => `dist/registry/${id}/${file}`)),
     "node_modules/@arcbase/sandbox-docker/dist/docker-runner.js",
     "node_modules/@arcbase/sandbox-docker/dist/ownership.js",
     "node_modules/@arcbase/validator/dist/schemas/harness/manifest.schema.json",

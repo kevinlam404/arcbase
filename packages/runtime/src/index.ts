@@ -1,5 +1,6 @@
 export {
   createSession,
+  sessionChecks,
   type HarnessSession,
   type RuntimeSupport,
   type SessionError,
@@ -9,7 +10,8 @@ export { evaluatePolicy } from "./policy.js";
 export type { SystemInstructionResult } from "./prompt.js";
 export type { PromptCachePrefix } from "./prompt-cache.js";
 export { runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
-export { runAgentLoop, type AgentLoopOptions, type AgentLoopResult } from "./agent-loop.js";
+export { isReadOnlyTool } from "@arcbase/core";
+export { runAgentLoop, runReadOnlyTask, type AgentLoopOptions, type AgentLoopResult } from "./agent-loop.js";
 export { createOpenAIProvider, type OpenAIProviderOptions } from "./model/openai.js";
 export { createGeminiProvider, type GeminiProviderOptions } from "./model/gemini.js";
 export { createAnthropicProvider, type AnthropicProviderOptions } from "./model/anthropic.js";

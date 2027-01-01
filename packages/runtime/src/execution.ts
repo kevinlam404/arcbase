@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@arcbase/core";
-import { evaluatePolicy } from "./policy.js";
+import { evaluatePolicy, evaluateVerificationPolicy } from "./policy.js";
 import { recordToolResult } from "./injection.js";
 import { assembleToolDefinitions } from "./tool-definitions.js";
 import type { HarnessSession } from "./session.js";
@@ -126,6 +126,28 @@ export function createToolExecutor(
   onDispatch?: CommandDispatch,
   resetFailuresOnSuccess = true,
 ) {
+  return createExecutor(session, handlers, requestApproval, onDispatch, resetFailuresOnSuccess);
+}
+
+export function createVerificationExecutor(
+  session: HarnessSession,
+  handlers: ReadonlyMap<string, ToolHandler>,
+  requestApproval: RequestApproval | undefined,
+  onDispatch: CommandDispatch,
+  resetFailuresOnSuccess: boolean,
+  commands: ReadonlySet<string>,
+) {
+  return createExecutor(session, handlers, requestApproval, onDispatch, resetFailuresOnSuccess, commands);
+}
+
+function createExecutor(
+  session: HarnessSession,
+  handlers: ReadonlyMap<string, ToolHandler>,
+  requestApproval: RequestApproval | undefined,
+  onDispatch: CommandDispatch | undefined,
+  resetFailuresOnSuccess: boolean,
+  verificationCommands?: ReadonlySet<string>,
+) {
   let workspace: TaskWorktree | string | undefined;
 
   const unbound = Symbol();
@@ -204,10 +226,13 @@ export function createToolExecutor(
     const tool = session.tools.find(tool => tool.id === toolId);
     const prepare = handlers.get(toolId);
 
-    if (!tool?.enabled || tool.type !== "native" || !prepare) {
+    if (!prepare || (!verificationCommands && (!tool?.enabled || tool.type !== "native"))) {
       return { success: false, error: "TOOL_UNAVAILABLE" };
     }
     const { binding } = prepare;
+    if (verificationCommands && (!binding?.worktree || (toolId !== "bash" && toolId !== "test"))) {
+      return { success: false, error: "POLICY_DENIED" };
+    }
     if (binding && (binding.session !== session || binding.toolId !== toolId)) {
       return { success: false, error: "TOOL_UNAVAILABLE" };
     }
@@ -222,7 +247,11 @@ export function createToolExecutor(
 
     const run = call.run.bind(call);
     const actions = Object.freeze([...call.actions]);
-    const decision = evaluatePolicy(session, toolId, actions);
+    if (verificationCommands && (actions.length !== 1 || !verificationCommands.has(actions[0]!))) {
+      return { success: false, error: "POLICY_DENIED" };
+    }
+    const policy = verificationCommands ? evaluateVerificationPolicy : evaluatePolicy;
+    const decision = policy(session, toolId, actions);
 
     if (decision === "deny") {
       return { success: false, error: "POLICY_DENIED" };
@@ -231,7 +260,7 @@ export function createToolExecutor(
     function recheck(): ToolRequestError["code"] | undefined {
       if (resolveWorkspace() !== target) return "WORKTREE_CONFLICT";
       if (handlers.get(toolId) !== prepare) return "TOOL_UNAVAILABLE";
-      const current = evaluatePolicy(session, toolId, actions);
+      const current = policy(session, toolId, actions);
       if (current === "deny") return "POLICY_DENIED";
       if (current === "require-approval" && decision !== "require-approval") return "APPROVAL_REQUIRED";
       if (usage.consecutiveFailures >= limits.maxRepeatedFailures) return "FAILURE_LIMIT";

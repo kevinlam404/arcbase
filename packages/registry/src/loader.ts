@@ -36,11 +36,15 @@ export async function loadHarnessManifest(
   root: string,
   id: string,
 ): Promise<RegistryResult<HarnessManifest>> {
+  return readHarnessManifest(root, id);
+}
+
+function readHarnessManifest(root: string, id: string, files?: Map<string, string>) {
   if (!isValidHarnessId(id)) {
     return registryFailure("INVALID_HARNESS_ID", id, "Invalid harness identifier.");
   }
 
-  return readManifest(root, id, "HARNESS_NOT_FOUND", validateHarnessManifest);
+  return readManifest(root, id, "HARNESS_NOT_FOUND", validateHarnessManifest, files);
 }
 
 async function readManifest<T extends PackageManifest | HarnessManifest>(
@@ -48,6 +52,7 @@ async function readManifest<T extends PackageManifest | HarnessManifest>(
   id: string,
   missingCode: "PACKAGE_NOT_FOUND" | "HARNESS_NOT_FOUND",
   validate: (data: unknown) => ValidationResult<T>,
+  files?: Map<string, string>,
 ): Promise<RegistryResult<T>> {
   const segments = [...id.split("/"), "manifest.yaml"];
   const path = segments.join("/");
@@ -69,6 +74,7 @@ async function readManifest<T extends PackageManifest | HarnessManifest>(
     return registryFailure("INVALID_MANIFEST", path, "Manifest ID does not match the requested directory.");
   }
 
+  files?.set("manifest.yaml", file.data);
   return manifest;
 }
 
@@ -76,7 +82,22 @@ export async function loadHarness(
   root: string,
   id: string,
 ): Promise<RegistryResult<LoadedHarness>> {
-  const manifest = await loadHarnessManifest(root, id);
+  return readHarness(root, id);
+}
+
+export async function loadHarnessSource(root: string, id: string) {
+  const files = new Map<string, string>();
+  const harness = await readHarness(root, id, files);
+  if (!harness.success) return harness;
+  return { success: true, data: { harness: harness.data, files } } as const;
+}
+
+async function readHarness(
+  root: string,
+  id: string,
+  source?: Map<string, string>,
+): Promise<RegistryResult<LoadedHarness>> {
+  const manifest = await readHarnessManifest(root, id, source);
   if (!manifest.success) return manifest;
 
   const directory = id.split("/");
@@ -92,6 +113,7 @@ export async function loadHarness(
       return registryFailure("INVALID_COMPONENT", segments.join("/"), `Failed to parse ${name}.`, parsed.errors);
     }
     documents[name] = parsed.data;
+    source?.set(filename, file.data);
   }
 
   const components = validateHarnessComponents(documents, id);

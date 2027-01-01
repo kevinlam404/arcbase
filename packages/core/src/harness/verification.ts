@@ -14,5 +14,6 @@ export interface VerificationCheck {
 }
 
 export interface HarnessVerification {
+  readonly scope?: "all" | "writable";
   readonly checks: readonly VerificationCheck[];
 }

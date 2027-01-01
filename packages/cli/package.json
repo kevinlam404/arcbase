@@ -13,12 +13,13 @@
   },
   "files": ["bin", "dist"],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').cpSync('../../registry/harness/coding', 'dist/registry/harness/coding', { recursive: true })\"",
+    "build": "tsc -p tsconfig.json && node ../../scripts/bundle-harnesses.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@arcbase/registry": "workspace:*",
     "@arcbase/runtime": "workspace:*",
-    "@arcbase/sandbox-docker": "workspace:*"
+    "@arcbase/sandbox-docker": "workspace:*",
+    "@arcbase/validator": "workspace:*"
   }
 }

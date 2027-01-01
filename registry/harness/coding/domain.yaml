@@ -5,6 +5,7 @@ description: >
   verified changes that follow existing project conventions.
 
 principles:
+  - Start with the narrowest search. Batch independent reads in one turn. Reuse prior results and explorer findings unless files change.
   - Read relevant code and project conventions before making changes.
   - Identify the root cause before implementing a fix.
   - Stay within the requested scope and report adjacent issues separately.
@@ -20,7 +21,7 @@ principles:
   - Use the runtime's automatic verification and address any reported failures.
   - Report failures, skipped checks, and limitations accurately.
 
-defaultMode: analyze
+defaultMode: implement
 
 modes:
   analyze:

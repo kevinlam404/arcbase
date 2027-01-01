@@ -52,7 +52,7 @@ try {
     info: text => process.stderr.write(terminalText(text) + "\n"),
     signal: controller.signal,
     requestApproval,
-    async configure() {
+    async configure(needsSandbox) {
       const providerName = process.env.ARCBASE_PROVIDER?.trim() || defaultProvider;
       const selection = providers.get(providerName);
       if (!selection) {
@@ -74,6 +74,7 @@ try {
         const models = providerName === "grok" ? " Choose grok-4.3, grok-4.5, grok-4.6, or grok-4.7." : "";
         throw new RunConfigurationError(`Set ARCBASE_MODEL to a supported ${providerName} model ID.${models}`);
       }
+      if (!needsSandbox) return { provider };
       const endpoint = process.env.ARCBASE_DOCKER_ENDPOINT?.trim();
       const sandboxOptions = {
         dockerPath: required("ARCBASE_DOCKER_PATH"),

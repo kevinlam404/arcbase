@@ -202,14 +202,14 @@ export async function createFileTools(
   register(read, defineTool("read", "Read a UTF-8 text file.", { path }));
   register(list, defineTool("list", "List immediate directory entries. Use . for the workspace root.", { path }));
   if (session.readOnly && controls?.search === undefined) return handlers;
-  if (!("deniedWritePaths" in config) || !Array.isArray(config.deniedWritePaths) ||
-      !("protectedWritePaths" in config) || !Array.isArray(config.protectedWritePaths)) {
+  const deniedWritePaths = "deniedWritePaths" in config ? config.deniedWritePaths : session.readOnly ? [] : undefined;
+  const protectedWritePaths = "protectedWritePaths" in config ? config.protectedWritePaths : session.readOnly ? [] : undefined;
+  if (!Array.isArray(deniedWritePaths) || !Array.isArray(protectedWritePaths)) {
     throw new Error("Missing workspace exclusions.");
   }
 
   if (controls?.search !== undefined) {
-    const excluded = new Set([...config.deniedReadPaths,
-      ...config.deniedWritePaths, ...config.protectedWritePaths]);
+    const excluded = new Set([...config.deniedReadPaths, ...deniedWritePaths, ...protectedWritePaths]);
     const search = createSearchTools(session, controls.search, {
       resolvePath, readText, maxFileSizeBytes, excluded: pathMatcher([...excluded]),
     });
@@ -224,12 +224,12 @@ export async function createFileTools(
     throw new Error("Missing workspace change controls.");
   }
 
-  const deniedWrite = pathMatcher(config.deniedWritePaths);
+  const deniedWrite = pathMatcher(deniedWritePaths);
   const verificationPaths = "verificationPaths" in config ? config.verificationPaths : [];
   if (!Array.isArray(verificationPaths) || !verificationPaths.every(path => typeof path === "string" && path.length)) {
     throw new Error("Invalid verification paths.");
   }
-  const protectedWrite = pathMatcher([...config.protectedWritePaths, ...verificationPaths]);
+  const protectedWrite = pathMatcher([...protectedWritePaths, ...verificationPaths]);
   const limits: ChangeLimits = {
     maxFileSizeBytes,
     maxChangedLinesPerEdit: config.maxChangedLinesPerEdit,

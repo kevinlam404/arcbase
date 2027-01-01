@@ -13,6 +13,7 @@ interface ToolDefinition {
 
 export interface NativeTool extends ToolDefinition {
   readonly type: "native";
+  readonly optional?: boolean;
 }
 
 export interface McpTool extends ToolDefinition {
@@ -21,3 +22,13 @@ export interface McpTool extends ToolDefinition {
 }
 
 export type HarnessTool = NativeTool | McpTool;
+
+const fileReaders = new Set(["read", "list", "glob", "grep"]);
+
+export function isFileReader(id: string): boolean {
+  return fileReaders.has(id);
+}
+
+export function isReadOnlyTool(tool: HarnessTool): boolean {
+  return tool.type === "native" && (isFileReader(tool.id) || tool.id === "context_search" || tool.id === "memory_read");
+}

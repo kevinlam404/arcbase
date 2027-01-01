@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isFileReader } from "@arcbase/core";
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import { modelTurnsUsed } from "../model-turn.js";
 import { isRecord } from "../model/provider.js";
@@ -8,7 +9,6 @@ import { taskActivity } from "../task.js";
 import { bindTool, defineTool } from "../tool-definitions.js";
 import { worktreeChanges, type TaskWorktree } from "../worktree.js";
 
-const explorerTools = new Set(["read", "list", "glob", "grep"]);
 const maxAssignmentLength = 2_000;
 const maxFindingsTokens = 1_200;
 
@@ -19,7 +19,7 @@ type RunExplorer = (session: HarnessSession, assignment: string) => Promise<
 function explorerAvailable(parent: HarnessSession) {
   const mode = parent.harness.domain.modes.explore;
   return !parent.readOnly && mode?.readOnly === true && mode.tools.length > 0 &&
-    mode.tools.every(id => explorerTools.has(id));
+    mode.tools.every(isFileReader);
 }
 
 function explorerSession(parent: HarnessSession, hasAccess: () => boolean) {
@@ -56,7 +56,7 @@ function explorerSession(parent: HarnessSession, hasAccess: () => boolean) {
         maxOutputTokens: usedOutput + output,
       },
     },
-  }, "explore", tool => tool.type === "native" && explorerTools.has(tool.id), hasAccess);
+  }, "explore", tool => tool.type === "native" && isFileReader(tool.id), hasAccess);
   return created.success ? created : { success: false, error: created.error.code } as const;
 }
 

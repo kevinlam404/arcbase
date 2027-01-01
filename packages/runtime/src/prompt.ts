@@ -54,15 +54,12 @@ export function createInstructionAssembler(harness: LoadedHarness, mode: string)
   const maxTokens = source?.maxTokens;
   const { maxContextTokens, maxInputTokens, maxOutputTokens, taskTimeoutMs } = guardrails.resources;
   const fixedLimits = { maxContextTokens, maxInputTokens, maxOutputTokens, taskTimeoutMs };
-  const controlFields = domain.id === "coding" ? (selected.readOnly ? readControls : writeControls) : undefined;
+  const controlFields = selected.readOnly ? readControls : writeControls;
   const sections = [
     `# ${domain.name}\n${domain.description.trim()}`,
     `## Mode: ${mode}\n${selected.description.trim()}`,
   ];
   if (selected.prompt) sections.push(selected.prompt.trim());
-  if (domain.id === "coding") {
-    sections.push("Start with the narrowest search. Batch independent reads in one turn. Reuse prior results and explorer findings unless files change.");
-  }
   if (domain.principles.length) {
     sections.push("## Principles\n" + domain.principles.map(item => "- " + item.trim()).join("\n"));
   }
@@ -107,7 +104,7 @@ export function createInstructionAssembler(harness: LoadedHarness, mode: string)
         ? "Return your findings now with supporting paths and any uncertainties. No more tools are available."
         : "Report the changes and any unfinished work now. The runtime will verify the current state.");
     }
-    if (controls && controlFields) {
+    if (controls) {
       lines.push(`Operational controls: ${JSON.stringify(controls, controlFields)}`);
     }
     const text = lines.join("\n");

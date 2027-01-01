@@ -6,9 +6,9 @@ tools:
   - { type: native, id: grep, group: search, enabled: true }
   - { type: native, id: glob, group: search, enabled: true }
   - { type: native, id: bash, group: shell, enabled: true }
-  - { type: native, id: test, group: shell, enabled: true }
-  - { type: native, id: context_search, group: context, enabled: true }
-  - { type: native, id: memory_read, group: context, enabled: true }
-  - { type: native, id: memory_write, group: context, enabled: true }
+  - { type: native, id: test, group: shell, enabled: true, optional: true }
+  - { type: native, id: context_search, group: context, enabled: true, optional: true }
+  - { type: native, id: memory_read, group: context, enabled: true, optional: true }
+  - { type: native, id: memory_write, group: context, enabled: true, optional: true }
   - { type: native, id: context_compact, group: context, enabled: true }
   - { type: native, id: delegate, group: delegation, enabled: true }

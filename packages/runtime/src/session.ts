@@ -170,7 +170,8 @@ function initializeSession(
     usage: parent?.session.usage ?? { toolCalls: 0, consecutiveFailures: 0, preparedFiles: new Set() },
   };
   capabilitiesBySession.set(session, new Set(support?.capabilities));
-  checksBySession.set(session, Object.freeze(harness.verification.checks.map(check => Object.freeze({ ...check }))));
+  const checks = selected.readOnly && harness.verification.scope === "writable" ? [] : harness.verification.checks;
+  checksBySession.set(session, Object.freeze(checks.map(check => Object.freeze({ ...check }))));
   const execution = harness.guardrails.controls?.execution;
   if (execution && typeof execution === "object" && "allowedCommands" in execution && Array.isArray(execution.allowedCommands)) {
     const commands = new Map<string, unknown>();

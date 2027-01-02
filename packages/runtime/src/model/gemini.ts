@@ -19,7 +19,7 @@ const reportFormat = {
 };
 
 function requiresReport(request: ModelRequest) {
-  return !request.tools.length && !!request.toolCallHistory?.length;
+  return !request.tools.length && !!request.toolCallHistory?.length && request.reporting !== false;
 }
 
 interface GeminiToolTurn {

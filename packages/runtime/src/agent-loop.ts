@@ -1,24 +1,26 @@
 import { isDeepStrictEqual } from "node:util";
-import { isFileReader, isReadOnlyTool } from "@arcbase/core";
+import { reusedResult } from "./observations.js";
 import type { HistorySummary } from "./compaction.js";
 import { completeTask, type CompletionResult } from "./completion.js";
-import { createToolExecutor, type RequestApproval, type ToolError, type ToolHandler } from "./execution.js";
-import type { HistoryEntry } from "./injection.js";
+import { createToolExecutor, type RequestApproval, type ToolError, type ToolHandler, type ToolOutput } from "./execution.js";
+import { duplicateObservation, type HistoryEntry } from "./injection.js";
 import { modelTurnsUsed, runModelTurn, type ModelTurnInput, type ModelTurnResult } from "./model-turn.js";
 import { isRecord, type ModelIncompleteReason, type ModelProvider, type ModelToolCall } from "./model/provider.js";
 import { containsCredential } from "./sensitive-data.js";
 import { evaluatePolicy } from "./policy.js";
 import { sessionChecks, type HarnessSession } from "./session.js";
 import { taskActivity } from "./task.js";
-import { createCommandTool, testCommand } from "./tools/command.js";
-import { createContextCompactTool } from "./tools/context-compact.js";
-import { createContextSearchTool } from "./tools/context-search.js";
-import { createDelegateTool } from "./tools/delegate.js";
-import { createFileTools } from "./tools/filesystem.js";
+import { taskMetrics } from "./metrics.js";
+import { testCommand } from "./tools/command.js";
+import { createSessionTools } from "./tools/registry.js";
 import type { CommandSandbox } from "./tools/sandbox.js";
 import { ownsCompletion, type TaskWorktree } from "./worktree.js";
 
 export interface AgentLoopOptions {
+  readonly filterToolOutput?: (tool: string, input: unknown, output: ToolOutput) => ToolOutput;
+  readonly validateReport?: (report: string, execute: ReturnType<typeof createToolExecutor>) =>
+    string | undefined | Promise<string | undefined>;
+  readonly onToolResult?: (name: string, status: string) => void;
   readonly sandbox?: CommandSandbox;
   readonly requestApproval?: RequestApproval;
   readonly historySourceId?: string;
@@ -120,19 +122,38 @@ export async function runReadOnlyTask(
   input: ModelTurnInput,
   options: AgentLoopOptions = {},
 ): Promise<ConversationSuccess | ConversationFailure> {
-  if (typeof workspace !== "string" || !workspace || !session.readOnly || !session.tools.every(isReadOnlyTool)) {
+  const safe = session.tools.every(session.permitsReadOnlyTool);
+  if (typeof workspace !== "string" || !workspace || !session.readOnly || !safe) {
     return { success: false, error: "POLICY_DENIED", turns: 0, summaries: [] };
   }
   if (sessionChecks(session).some(check => check.required)) {
     return { success: false, error: "VERIFICATION_REQUIRED", turns: 0, summaries: [] };
   }
-  return runConversation(session, workspace, provider, input, options, finishReport(session), false);
+  return runConversation(session, workspace, provider, input, options, finishReport(session, options.validateReport), false);
 }
 
-function finishReport(session: HarnessSession) {
-  return async () => {
+function finishReport(session: HarnessSession, validate?: AgentLoopOptions["validateReport"]) {
+  let retries = 0;
+  return async (text: string, execute: ReturnType<typeof createToolExecutor>) => {
     const stopped = session.task.stopReason();
     if (stopped) return { kind: "blocked", error: stopped } as const;
+    const activity = taskActivity(session.task);
+    let feedback;
+    activity.validatingReport = true;
+    try {
+      feedback = await validate?.(text, execute);
+    } finally {
+      delete activity.validatingReport;
+    }
+    const interrupted = session.task.stopReason();
+    if (interrupted) return { kind: "blocked", error: interrupted } as const;
+    if (feedback !== undefined) {
+      taskMetrics(session).reportRetries++;
+      if (++retries >= session.harness.guardrails.resources.maxRepeatedFailures) {
+        return { kind: "blocked", error: "VERIFICATION_REQUIRED" } as const;
+      }
+      return { kind: "retry", feedback } as const;
+    }
     taskActivity(session.task).finish();
     return { kind: "complete", details: {} } as const;
   };
@@ -144,7 +165,7 @@ async function runConversation<T extends object>(
   provider: ModelProvider,
   input: ModelTurnInput,
   options: AgentLoopOptions,
-  finish: () => Promise<FinishConversation<T>>,
+  finish: (text: string, execute: ReturnType<typeof createToolExecutor>) => Promise<FinishConversation<T>>,
   exploring: boolean,
 ): Promise<(ConversationSuccess & T) | ConversationFailure> {
   const { task } = session;
@@ -186,26 +207,21 @@ async function runConversation<T extends object>(
   try {
     let handlers: Map<string, ToolHandler>;
     try {
-      handlers = session.readOnly && !session.tools.some(tool => isFileReader(tool.id))
-        ? new Map() : await createFileTools(session, worktree);
+      handlers = await createSessionTools(session, worktree, sandbox, exploring ? undefined :
+        (child, assignment) => runConversation(child, worktree, provider, { task: assignment },
+          {
+            ...(options.filterToolOutput && { filterToolOutput: options.filterToolOutput }),
+            ...(options.onToolResult && { onToolResult: options.onToolResult }),
+          }, finishReport(child), true));
     } catch {
       return blocked(task.stopReason() ?? "TOOL_UNAVAILABLE");
     }
-    if (!exploring) handlers.set("context_search", createContextSearchTool(session));
-    if (!exploring && typeof worktree !== "string") {
-      handlers.set("bash", createCommandTool(session, worktree, sandbox));
-      handlers.set("test", createCommandTool(session, worktree, sandbox, "test"));
-      handlers.set("context_compact", createContextCompactTool(session));
-      if (session.tools.some(tool => tool.id === "delegate" && tool.enabled)) {
-        handlers.set("delegate", createDelegateTool(session, worktree, (child, assignment) =>
-          runConversation(child, worktree, provider, { task: assignment }, {}, finishReport(child), true)));
-      }
-    }
-    const execute = createToolExecutor(session, handlers, requestApproval);
+    const execute = createToolExecutor(session, handlers, requestApproval, undefined, true, options.filterToolOutput);
     if (session.tools.length) {
-      const initial = execute.assembleToolDefinitions();
+      if (!session.context.toolSource) return blocked("INVALID_TOOL_SOURCE");
+      const initial = execute.getEligibleTools();
       if (!initial.success) return blocked(initial.error);
-      const available = new Set(initial.definitions.map(definition => definition.name));
+      const available = new Set(initial.tools.map(tool => tool.id));
       const missing = session.tools.some(tool => {
         if (available.has(tool.id) || (tool.type === "native" && tool.optional)) return false;
         const policy = evaluatePolicy(session, tool.id, []);
@@ -221,7 +237,7 @@ async function runConversation<T extends object>(
       return typeof command === "string" && Object.keys(call.arguments).length === 1 &&
         (call.name === "bash" || (call.name === "test" && command === testCommand)) && automaticChecks.has(command);
     }
-    const observations = new Map<string, { args: ModelToolCall["arguments"]; data: unknown }[]>();
+    const observations = new Map<string, { call: ModelToolCall; data: unknown; removable: boolean }[]>();
     let repeatedTurns = 0;
     let retriedUnavailableTool = false;
 
@@ -253,12 +269,18 @@ async function runConversation<T extends object>(
         if (!messageSource || !toolSource) return blocked("INVALID_CONTEXT");
         const calls = snapshotCalls(toolCalls, seenCalls);
         if (!calls) return blocked("INVALID_MODEL_RESPONSE");
+        const metrics = taskMetrics(session);
+        for (const call of calls) metrics.observeArguments(session, call);
         if (activity.pendingVerification && calls.every(requestsVerification)) {
-          for (const call of calls) seenCalls.add(call.id);
+          for (const call of calls) {
+            metrics.tool(session, call.name).deferredToVerification++;
+            seenCalls.add(call.id);
+          }
           activity.agentLoop = "reporting";
           continue;
         }
         let repeated = true;
+        const batch = new Set<string>();
         if (text.trim()) history.push({ sourceId: messageSource, role: "assistant", text });
         for (const call of calls) {
           const interrupted = task.stopReason();
@@ -268,7 +290,10 @@ async function runConversation<T extends object>(
             if (!current.success) return blocked(current.error);
           }
           const result = await execute(call.name, call.arguments);
+          const reused = reusedResult(result);
+          options.onToolResult?.(call.name, reused ? "reused" : result.success ? result.outputError ?? "completed" : result.error);
           if (!result.success && terminalToolErrors.has(result.error)) return blocked(result.error);
+          let observation = result;
           if (call.name === "edit" || call.name === "write") {
             if (result.success && isRecord(result.data) && result.data.applied === true) {
               observations.clear();
@@ -282,17 +307,32 @@ async function runConversation<T extends object>(
             repeated = false;
           } else if (result.success && !result.outputError) {
             const previous = observations.get(call.name) ?? [];
-            const match = previous.find(entry => isDeepStrictEqual(entry.args, call.arguments));
-            if (!match || !isDeepStrictEqual(match.data, result.data)) repeated = false;
-            if (match) match.data = result.data;
-            else previous.push({ args: call.arguments, data: result.data });
+            const match = previous.find(entry => isDeepStrictEqual(entry.call.arguments, call.arguments));
+            const same = match && isDeepStrictEqual(match.data, result.data);
+            if (!same) repeated = false;
+            if (reused && same && batch.has(match.call.id)) {
+              observation = duplicateObservation(result, match.call.id);
+            } else {
+              if (reused && same && match.removable) {
+                const prior = toolCallHistory.findIndex(group => group.length === 1 && group[0]?.id === match.call.id);
+                const entry = history.findIndex(item => item.role === "tool" && item.callId === match.call.id);
+                if (prior >= 0 && entry >= 0) {
+                  history.splice(entry, 1);
+                  toolCallHistory.splice(prior, 1);
+                }
+              }
+              const next = { call, data: result.data, removable: calls.length === 1 && !text.trim() };
+              if (match) Object.assign(match, next);
+              else previous.push(next);
+            }
             observations.set(call.name, previous);
           } else {
             observations.delete(call.name);
             repeated = false;
           }
           seenCalls.add(call.id);
-          history.push({ sourceId: toolSource, role: "tool", callId: call.id, arguments: call.arguments, result });
+          batch.add(call.id);
+          history.push({ sourceId: toolSource, role: "tool", callId: call.id, arguments: call.arguments, result: observation });
         }
         requiredToolCallIds = calls.map(call => call.id);
         toolCallHistory.push(toolCalls);
@@ -302,7 +342,7 @@ async function runConversation<T extends object>(
       }
 
       if (session.readOnly && !text.trim()) return blocked("INVALID_MODEL_RESPONSE");
-      const completion = await finish();
+      const completion = await finish(text, execute);
       if (completion.kind === "complete") {
         return { success: true, text, turns, summaries: Object.freeze(summaries), ...completion.details };
       }

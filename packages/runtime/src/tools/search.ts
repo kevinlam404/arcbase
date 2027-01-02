@@ -5,14 +5,18 @@ import ignore from "ignore";
 
 import { ToolRequestError, type ToolHandler } from "../execution.js";
 import type { HarnessSession } from "../session.js";
+import type { ObservationValidity } from "../observations.js";
 import { defineTool } from "../tool-definitions.js";
 import { globName, validPathPart } from "./paths.js";
 
 interface SearchWorkspace {
   maxFileSizeBytes: number;
   excluded: (name: string) => boolean;
-  resolvePath: (parts: string[], signal: AbortSignal, allowMissing?: boolean) =>
-    Promise<{ path: string; stat: BigIntStats | null }>;
+  trackPaths: () => {
+    resolve: (parts: string[], signal: AbortSignal, allowMissing?: boolean) =>
+      Promise<{ path: string; stat: BigIntStats | null }>;
+    reuse: ObservationValidity;
+  };
   readText: (path: string, stat: BigIntStats, signal: AbortSignal, purpose: "search") => Promise<string>;
 }
 
@@ -153,7 +157,7 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
     return { pattern, matchPath, scope, pageSize: count, cursor, path };
   }
 
-  async function search(query: ReturnType<typeof parseSearch>, signal: AbortSignal) {
+  async function search(query: ReturnType<typeof parseSearch>, signal: AbortSignal, resolve: ReturnType<SearchWorkspace["trackPaths"]>["resolve"]) {
     const { pattern, matchPath, scope, pageSize, cursor } = query;
     let entries = 0;
     let scanned = 0;
@@ -216,7 +220,7 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
       const relative = parts.slice(scope.length).join("/") || parts.at(-1)!;
       if (matchPath && !matchPath(relative)) return;
       const lineStart = name === cursor.file ? cursor.line : 1;
-      const { path: absolute, stat } = await workspace.resolvePath(parts, signal);
+      const { path: absolute, stat } = await resolve(parts, signal);
       if (!stat?.isFile() || stat.nlink !== 1n) return;
       if (stat.size > Math.min(workspace.maxFileSizeBytes, maxScanBytes)) {
         skipped++;
@@ -259,13 +263,13 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
 
     async function walk(parts: string[], layers: IgnoreLayer[]): Promise<void> {
       checkTask();
-      const directory = await workspace.resolvePath(parts, signal);
+      const directory = await resolve(parts, signal);
       const name = parts.join("/");
       if (!directory.stat?.isDirectory()) throw new ToolRequestError("FILE_CHANGED");
 
       const prefix = name ? name + "/" : "";
       const parent = parts.length ? parts.map(globName).join("/") + "/" : "";
-      const rules = await workspace.resolvePath([...parts, ".gitignore"], signal, true);
+      const rules = await resolve([...parts, ".gitignore"], signal, true);
       let ignoreContent: string | undefined;
       if (rules.stat) {
         if (workspace.excluded(parent + globName(".gitignore")) || rules.stat.size > workspace.maxFileSizeBytes ||
@@ -286,7 +290,7 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
       const scoped = scope[parts.length];
       if (scoped !== undefined) {
         const child = [...parts, scoped];
-        const { stat } = await workspace.resolvePath(child, signal);
+        const { stat } = await resolve(child, signal);
         if (ignored(layers, prefix + scoped + (stat?.isDirectory() ? "/" : ""))) return;
         if (stat?.isDirectory()) await walk(child, layers);
         else if (child.length === scope.length) await searchFile(child, layers, scoped === ".gitignore" ? ignoreContent : undefined);
@@ -338,10 +342,12 @@ export function createSearchTools(session: HarnessSession, config: unknown, work
   function handler(tool: "grep" | "glob"): ToolHandler {
     return input => {
       const query = parseSearch(tool, input);
+      const { resolve, reuse } = workspace.trackPaths();
       return {
         actions: [],
         summary: (tool === "glob" ? "Find files in " : "Search text in ") + query.path,
-        run: signal => search(query, signal),
+        reuse,
+        run: signal => search(query, signal, resolve),
       };
     };
   }

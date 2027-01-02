@@ -1,10 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Result } from "@arcbase/core";
+import { isReadOnlyTool, type Result } from "@arcbase/core";
 import { evaluatePolicy, evaluateVerificationPolicy } from "./policy.js";
 import { recordToolResult } from "./injection.js";
-import { assembleToolDefinitions } from "./tool-definitions.js";
+import { assembleToolDefinitions, getEligibleTools, type ToolSelection } from "./tool-definitions.js";
 import type { HarnessSession } from "./session.js";
 import { taskActivity, type StopReason } from "./task.js";
+import { taskMetrics, type ToolCounts } from "./metrics.js";
+import { createObservationStore, type ObservationValidity } from "./observations.js";
 import type { SandboxRequest } from "./tools/sandbox.js";
 import type { TaskWorktree } from "./worktree.js";
 
@@ -17,8 +19,10 @@ export type ToolOutput =
   | { readonly [key: string]: ToolOutput };
 
 type CommandDispatch = (digest: string, request: SandboxRequest) => void;
+type OutputFilter = (tool: string, input: unknown, output: ToolOutput) => ToolOutput;
 
 export interface PreparedCall {
+  readonly reuse?: ObservationValidity;
   readonly awaitCleanup?: boolean;
   readonly committedOutput?: ToolOutput | undefined;
   readonly isFailure?: (output: ToolOutput) => boolean;
@@ -125,8 +129,9 @@ export function createToolExecutor(
   requestApproval?: RequestApproval,
   onDispatch?: CommandDispatch,
   resetFailuresOnSuccess = true,
+  filter?: OutputFilter,
 ) {
-  return createExecutor(session, handlers, requestApproval, onDispatch, resetFailuresOnSuccess);
+  return createExecutor(session, handlers, requestApproval, onDispatch, resetFailuresOnSuccess, undefined, filter);
 }
 
 export function createVerificationExecutor(
@@ -147,8 +152,10 @@ function createExecutor(
   onDispatch: CommandDispatch | undefined,
   resetFailuresOnSuccess: boolean,
   verificationCommands?: ReadonlySet<string>,
+  filter?: OutputFilter,
 ) {
   let workspace: TaskWorktree | string | undefined;
+  const observations = createObservationStore();
 
   const unbound = Symbol();
   function resolveWorkspace(): ToolWorkspace | undefined {
@@ -182,29 +189,39 @@ function createExecutor(
 
   async function executeTool(toolId: string, input: unknown): Promise<ToolResult> {
     const activity = taskActivity(session.task);
+    const metrics = taskMetrics(session).tool(session, toolId);
+    metrics.attempts++;
     if (activity.modelTurn || activity.delegating || (activity.completion && activity.completion !== handlers)) {
+      metrics.blocked++;
       return recordToolResult(session.task, workspace ?? unbound, toolId, { success: false, error: "TASK_BUSY" });
     }
+    const started = performance.now();
     activity.active++;
     try {
       const target = resolveWorkspace();
-      const outcome = { failed: false };
-      const result = await execute(toolId, input, target, outcome);
+      const outcome = { failed: false, started: false };
+      const result = await execute(toolId, input, target, outcome, metrics);
+      if (!outcome.started && !result.success) metrics.blocked++;
+      else if (!result.success || result.outputError || outcome.failed) metrics.failed++;
       return recordToolResult(session.task, target ?? unbound, toolId, result, outcome.failed);
     } finally {
+      metrics.elapsedMs += performance.now() - started;
       activity.active--;
     }
   }
 
+  const eligibility = () => getEligibleTools(session, handlers, typeof requestApproval === "function", resolveWorkspace);
   return Object.assign(executeTool, {
-    assembleToolDefinitions: () => assembleToolDefinitions(session, handlers, typeof requestApproval === "function", resolveWorkspace),
+    getEligibleTools: eligibility,
+    assembleToolDefinitions: (selection?: ToolSelection) => assembleToolDefinitions(session, handlers, eligibility, resolveWorkspace, selection),
   });
 
   async function execute(
     toolId: string,
     input: unknown,
     target: ToolWorkspace | undefined,
-    outcome: { failed: boolean },
+    outcome: { failed: boolean; started: boolean },
+    metrics: ToolCounts,
   ): Promise<ToolResult> {
     const { usage, task } = session;
     const stopped = task.stopReason();
@@ -238,9 +255,11 @@ function createExecutor(
     }
 
     let call: PreparedCall;
+    let args: unknown;
 
     try {
-      call = prepare(structuredClone(input));
+      args = structuredClone(input);
+      call = prepare(args);
     } catch (error) {
       return { success: false, error: error instanceof ToolRequestError ? error.code : "INVALID_INPUT" };
     }
@@ -284,9 +303,10 @@ function createExecutor(
       }
 
       try {
-        const approved = await task.wait(signal =>
-          requestApproval({ signal, toolId, actions, summary }),
-        );
+        const approved = await task.wait(signal => {
+          metrics.approvals++;
+          return requestApproval({ signal, toolId, actions, summary });
+        });
 
         if (approved !== true) {
           return { success: false, error: "APPROVAL_REJECTED" };
@@ -299,12 +319,44 @@ function createExecutor(
       if (blocked) return { success: false, error: blocked };
     }
 
+    const verification = verificationCommands !== undefined || taskActivity(task).validatingReport;
+    const reuse = call.reuse && !verification && !call.afterSuccess && !call.isFailure && tool &&
+      isReadOnlyTool(tool, session.toolRegistry?.get(toolId)?.readOnly) ? call.reuse : undefined;
+    const prior = reuse && observations.find(toolId, prepare, args);
+    if (prior) {
+      let current = false;
+      try {
+        current = await task.wait(signal => prior.validity.current(signal));
+      } catch {
+        const stop = task.stopReason();
+        if (stop) return { success: false, error: stop };
+      }
+      const blocked = recheck();
+      if (blocked) return { success: false, error: blocked };
+      if (current === true) {
+        const result = deliver(prior.data);
+        if (result.success && !result.outputError) {
+          if (resetFailuresOnSuccess) usage.consecutiveFailures = 0;
+          observations.hit(prior, result);
+          metrics.reused++;
+        }
+        return result;
+      }
+      observations.discard(prior);
+      metrics.invalidated++;
+    }
+
     let data: ToolOutput;
     try {
-      data = await task.wait(signal => run(signal, () => {
-        const blocked = recheck();
-        if (blocked) throw new ToolRequestError(blocked);
-      }, onDispatch), call.awaitCleanup);
+      data = await task.wait(signal => {
+        outcome.started = true;
+        metrics.executions++;
+        if (verification) metrics.verificationExecutions++;
+        return run(signal, () => {
+          const blocked = recheck();
+          if (blocked) throw new ToolRequestError(blocked);
+        }, onDispatch);
+      }, call.awaitCleanup);
     } catch (error) {
       if (error !== "TASK_TIMEOUT" && error !== "TASK_CANCELLED") return executionFailure(error);
       const committed = call.committedOutput;
@@ -329,6 +381,20 @@ function createExecutor(
       return executionFailure(error);
     }
 
-    return deliverOutput(data, limits.maxToolOutputBytes);
+    const delivered = deliver(data);
+    if (reuse && delivered.success && !delivered.outputError && isDeepStrictEqual(data, delivered.data)) {
+      observations.save({ tool: toolId, handler: prepare, input: args, data: delivered.data, validity: reuse });
+    }
+    return delivered;
+
+    function deliver(output: ToolOutput): ToolResult {
+      const result = deliverOutput(output, limits.maxToolOutputBytes);
+      if (!filter || !result.success || result.outputError) return result;
+      try {
+        return deliverOutput(filter(toolId, input, result.data), limits.maxToolOutputBytes);
+      } catch (error) {
+        return executionFailure(error);
+      }
+    }
   }
 }

@@ -1,6 +1,6 @@
 import type { ModelPricing } from "./provider.js";
 
-const costUnitsPerUsd = 1_000_000_000_000;
+export const costUnitsPerUsd = 1_000_000_000_000;
 const costUnitsPerTokenPerUsdPerMillion = costUnitsPerUsd / 1_000_000;
 
 export function costLimit(usd: number): bigint | undefined {

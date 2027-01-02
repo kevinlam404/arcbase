@@ -98,6 +98,12 @@ export function recordToolResult(task: Task, workspace: ToolWorkspace, toolId: s
   return result;
 }
 
+export function duplicateObservation(original: ToolResult, callId: string) {
+  const receipt = results.get(original);
+  if (!receipt || receipt.failed) throw new Error("Expected a successful observation.");
+  return recordToolResult(receipt.task, receipt.workspace, receipt.toolId, { success: true, data: { duplicateOf: callId } });
+}
+
 function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }

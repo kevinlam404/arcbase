@@ -84,6 +84,15 @@
       ],
       "additionalProperties": false
     },
+    "toolExposure": {
+      "type": "object",
+      "properties": {
+        "strategy": {"enum": ["always", "adaptive", "on-demand"]},
+        "priority": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["strategy"],
+      "additionalProperties": false
+    },
     "tools": {
       "type": "object",
       "properties": {
@@ -98,6 +107,7 @@
                   "group": {"type": "string", "pattern": "\\S"},
                   "enabled": {"type": "boolean"},
                   "optional": {"type": "boolean"},
+                  "exposure": {"$ref": "#/$defs/toolExposure"},
                   "type": {"const": "native"}
                 },
                 "required": ["id", "group", "enabled", "type"],
@@ -110,6 +120,7 @@
                   "group": {"type": "string", "pattern": "\\S"},
                   "enabled": {"type": "boolean"},
                   "type": {"const": "mcp"},
+                  "exposure": {"$ref": "#/$defs/toolExposure"},
                   "server": {"type": "string", "pattern": "\\S"}
                 },
                 "required": ["id", "group", "enabled", "type", "server"],

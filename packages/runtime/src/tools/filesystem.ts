@@ -12,6 +12,11 @@ import { parseChange, prepareChange, type ChangeLimits } from "./changes.js";
 import { globName, pathMatcher, validPathPart } from "./paths.js";
 import { createSearchTools } from "./search.js";
 
+function sameVersion(a: BigIntStats, b: BigIntStats) {
+  return a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink && a.mode === b.mode &&
+    a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.birthtimeNs === b.birthtimeNs;
+}
+
 export async function createFileTools(
   session: HarnessSession,
   workspace: string | TaskWorktree,
@@ -101,6 +106,50 @@ export async function createFileTools(
     return { path, stat };
   }
 
+  function trackPaths() {
+    const dependencies = new Map<string, BigIntStats | null>();
+    const maxDependencies = 64;
+    const maxPathLength = 16384;
+    let pathLength = 0;
+    let overflow = false;
+
+    async function resolve(parts: string[], signal: AbortSignal, allowMissing = false) {
+      const result = await resolvePath(parts, signal, allowMissing);
+      const key = parts.join("/");
+      if (!overflow && !dependencies.has(key)) {
+        pathLength += key.length;
+        overflow = dependencies.size >= maxDependencies || pathLength > maxPathLength;
+        if (!overflow) dependencies.set(key, result.stat);
+      }
+      return result;
+    }
+
+    async function current(signal: AbortSignal) {
+      for (const [key, before] of dependencies) {
+        const { path, stat } = await resolvePath(key ? key.split("/") : [], signal, !before);
+        if (!stat || !before) {
+          if (stat !== before) return false;
+          continue;
+        }
+        if (!sameVersion(before, stat)) return false;
+        if (stat.isDirectory()) {
+          const directory = await opendir(path);
+          await directory.close();
+        } else {
+          if (!stat.isFile() || stat.nlink !== 1n) return false;
+          const file = await open(path, "r");
+          try {
+            if (!sameVersion(before, await file.stat({ bigint: true }))) return false;
+          } finally {
+            await file.close();
+          }
+        }
+      }
+      return true;
+    }
+    return { resolve, reuse: { current, accepts: () => !overflow && dependencies.size > 0 } };
+  }
+
   async function readText(
     path: string,
     stat: BigIntStats,
@@ -109,7 +158,7 @@ export async function createFileTools(
   ) {
     if (!stat.isFile() || stat.nlink !== 1n) throw new Error("Unsupported file.");
     if (stat.size > maxFileSizeBytes) throw new ToolRequestError("INPUT_TOO_LARGE");
-    if (purpose === "read" && stat.size > maxToolOutputBytes) throw new ToolRequestError("OUTPUT_TOO_LARGE");
+    if (purpose === "read" && !session.readPage && stat.size > maxToolOutputBytes) throw new ToolRequestError("OUTPUT_TOO_LARGE");
 
     const file = await open(path, "r");
     try {
@@ -138,25 +187,42 @@ export async function createFileTools(
 
   const read: ToolHandler = input => {
     const parts = parsePath(input, false);
+    const relative = parts.join("/");
+    const tracked = trackPaths();
+    const reader = session.readPage;
+    let revision: string | undefined;
+    const offset = input && typeof input === "object" && "offset" in input ? input.offset : 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new ToolRequestError("INVALID_INPUT");
     return {
       actions: [],
-      summary: "Read " + parts.join("/"),
+      summary: "Read " + relative,
+      reuse: {
+        accepts: () => tracked.reuse.accepts() && (!reader || revision !== undefined),
+        current: async signal => await tracked.reuse.current(signal) && reader === session.readPage &&
+          (!reader || reader.version?.(relative) === revision),
+      },
       async run(signal) {
-        const { path, stat } = await resolvePath(parts, signal);
+        const { path, stat } = await tracked.resolve(parts, signal);
         if (!stat) throw new Error("Missing file.");
-        return readText(path, stat, signal, "read");
+        const text = await readText(path, stat, signal, "read");
+        if (!reader) return text;
+        const page = reader(relative, text, offset);
+        revision = reader.version?.(relative);
+        return page;
       },
     };
   };
 
   const list: ToolHandler = input => {
     const parts = parsePath(input, true);
+    const tracked = trackPaths();
     const parent = parts.length ? parts.map(globName).join("/") + "/" : "";
     return {
       actions: [],
       summary: "List " + (parts.join("/") || "."),
+      reuse: tracked.reuse,
       async run(signal) {
-        const { path, stat } = await resolvePath(parts, signal);
+        const { path, stat } = await tracked.resolve(parts, signal);
         if (!stat?.isDirectory()) throw new Error("Expected a directory.");
 
         const names: string[] = [];
@@ -199,7 +265,9 @@ export async function createFileTools(
   }
 
   const path = { type: "string", minLength: 1, description: "Workspace-relative path using /." };
-  register(read, defineTool("read", "Read a UTF-8 text file.", { path }));
+  register(read, session.readPage ? defineTool("read", "Read a text page. Continue with nextOffset.", {
+    path, offset: { type: "integer", minimum: 0 },
+  }, ["path"]) : defineTool("read", "Read a UTF-8 text file.", { path }));
   register(list, defineTool("list", "List immediate directory entries. Use . for the workspace root.", { path }));
   if (session.readOnly && controls?.search === undefined) return handlers;
   const deniedWritePaths = "deniedWritePaths" in config ? config.deniedWritePaths : session.readOnly ? [] : undefined;
@@ -211,7 +279,7 @@ export async function createFileTools(
   if (controls?.search !== undefined) {
     const excluded = new Set([...config.deniedReadPaths, ...deniedWritePaths, ...protectedWritePaths]);
     const search = createSearchTools(session, controls.search, {
-      resolvePath, readText, maxFileSizeBytes, excluded: pathMatcher([...excluded]),
+      trackPaths, readText, maxFileSizeBytes, excluded: pathMatcher([...excluded]),
     });
     register(search.glob, search.definition("glob"));
     register(search.grep, search.definition("grep"));

@@ -2,7 +2,7 @@ import type { HistorySummary } from "./compaction.js";
 import type { ContextReservation } from "./context.js";
 import type { createToolExecutor } from "./execution.js";
 import type { DynamicContextResult } from "./injection.js";
-import { costLimit, modelCost } from "./model/cost.js";
+import { costLimit, costUnitsPerUsd, modelCost } from "./model/cost.js";
 import {
   hasSensitiveModelInput, isRecord, readModelUsage, SensitiveModelInputError,
   type ModelProvider, type ModelProviderResult, type ModelReply, type ModelRequest,
@@ -11,9 +11,11 @@ import type { SystemInstructionResult } from "./prompt.js";
 import type { RetrievalInput } from "./retrieval.js";
 import type { HarnessSession } from "./session.js";
 import { taskActivity } from "./task.js";
-import { toolPartReceipt, type ToolDefinitionResult } from "./tool-definitions.js";
+import { taskMetrics } from "./metrics.js";
+import { toolPartReceipt, type ToolDefinitionResult, type ToolSelection } from "./tool-definitions.js";
 
 export interface ModelTurnInput extends RetrievalInput {
+  readonly toolSelection?: ToolSelection;
   readonly framingTokens?: number;
   readonly requiredToolCallIds?: readonly string[];
   readonly toolCallHistory?: ModelRequest["toolCallHistory"];
@@ -94,7 +96,7 @@ async function performModelTurn(
   const system = session.assembleSystemInstructions();
   if (!system.success) return system;
   const systemPart = system.data;
-  const definitions = context.toolSource ? executor.assembleToolDefinitions() : undefined;
+  const definitions = context.toolSource ? executor.assembleToolDefinitions(input.toolSelection) : undefined;
   if (definitions && !definitions.success) return definitions;
   const receipt = definitions && toolPartReceipt(definitions.data);
   if (definitions && !receipt) return { success: false, error: "INVALID_TOOL_SOURCE" };
@@ -111,11 +113,15 @@ async function performModelTurn(
   if (!plan.success) return plan;
   let settled = false;
   let unconfirmedInput: number | undefined;
+  const metrics = taskMetrics(session);
+  let turn: ReturnType<typeof metrics.beginTurn> | undefined;
+  let started = 0;
   try {
     const request: ModelRequest = Object.freeze({
       instructions: systemPart.text,
       input: Object.freeze(plan.parts.slice(definitions ? 2 : 1)),
       tools: receipt?.definitions ?? Object.freeze([]),
+      ...(input.toolCallHistory?.length && { reporting: taskActivity(task).agentLoop === "reporting" }),
       maxOutputTokens: plan.maxOutputTokens,
       ...(plan.promptCache && { promptCacheKey: plan.promptCache.key }),
       ...(input.toolCallHistory && { toolCallHistory: Object.freeze([...input.toolCallHistory]) }),
@@ -149,11 +155,17 @@ async function performModelTurn(
       }
       if (priorCost + minimumCost > cap) return { success: false, error: "COST_LIMIT" };
       let counted: number;
+      const counting = performance.now();
       try {
-        counted = await task.wait(signal => provider.countInputTokens!(request, signal));
+        counted = await task.wait(signal => {
+          metrics.countRequests++;
+          return provider.countInputTokens!(request, signal);
+        });
       } catch (error) {
         if (error instanceof SensitiveModelInputError) return { success: false, error: "SENSITIVE_CONTEXT" };
         return { success: false, error: task.stopReason() ?? "MODEL_COST_UNAVAILABLE" };
+      } finally {
+        metrics.countElapsedMs += performance.now() - counting;
       }
       const inputCount = readModelUsage(counted, 0, undefined);
       if (!inputCount || inputCount.inputTokens === 0) return { success: false, error: "MODEL_COST_UNAVAILABLE" };
@@ -169,6 +181,8 @@ async function performModelTurn(
       if (stale) return stale;
     }
     const outcome = await task.wait(async signal => {
+      turn = metrics.beginTurn(session, plan);
+      started = performance.now();
       ledger.turns++;
       ledger.cost = priorCost !== undefined && reservedCost !== undefined ? priorCost + reservedCost : undefined;
       unconfirmedInput = inputForCharge;
@@ -189,7 +203,12 @@ async function performModelTurn(
     const usage = reported && readModelUsage(reported.inputTokens, reported.outputTokens, reported.cachedInputTokens);
     if (reported !== undefined && !usage) return { success: false, error: "INVALID_MODEL_RESPONSE" };
     if (usage) {
-      if (!ledger.billingMismatch && priorCost !== undefined && rates) ledger.cost = priorCost + rates(usage.inputTokens, usage.outputTokens);
+      if (turn) turn.usage = usage;
+      if (!ledger.billingMismatch && priorCost !== undefined && rates) {
+        const cost = rates(usage.inputTokens, usage.outputTokens);
+        ledger.cost = priorCost + cost;
+        if (turn) turn.costUpperBoundUsd = Number(cost) / costUnitsPerUsd;
+      }
       try {
         plan.settle(usage);
         settled = true;
@@ -200,12 +219,17 @@ async function performModelTurn(
     if (cap !== undefined && ledger.cost !== undefined && ledger.cost > cap) return { success: false, error: "COST_LIMIT" };
     if (!outcome.success) return outcome;
     if (!usage || !validReply(outcome.data)) return { success: false, error: "INVALID_MODEL_RESPONSE" };
+    if (turn) turn.toolRequests = outcome.data.toolCalls.length;
+    const availableTools = new Set(request.tools.map(tool => tool.name));
+    for (const call of outcome.data.toolCalls) {
+      metrics.tool(session, call.name).requested++;
+      if (!availableTools.has(call.name)) metrics.unavailableRequests++;
+    }
     if (usage.outputTokens > plan.maxOutputTokens) return { success: false, error: "OUTPUT_LIMIT" };
     if (usage.inputTokens > inputAllowance) return { success: false, error: "INPUT_LIMIT" };
     if (usage.inputTokens + usage.outputTokens > contextWindow) return { success: false, error: "CONTEXT_LIMIT" };
     const stale = stalePrompt();
     if (stale) return stale;
-    const availableTools = new Set(request.tools.map(tool => tool.name));
     if (outcome.data.toolCalls.some(call => !availableTools.has(call.name))) {
       return { success: false, error: taskActivity(task).agentLoop ? "TOOL_UNAVAILABLE" : "INVALID_MODEL_RESPONSE" };
     }
@@ -213,6 +237,7 @@ async function performModelTurn(
   } catch {
     return { success: false, error: task.stopReason() ?? "PROVIDER_REQUEST_FAILED" };
   } finally {
+    if (turn) turn.elapsedMs = performance.now() - started;
     if (!settled) {
       if (unconfirmedInput === undefined) plan.release();
       else plan.chargeUnconfirmed(unconfirmedInput);

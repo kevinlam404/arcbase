@@ -1,0 +1,12 @@
+tools:
+  - { type: native, id: read, group: documents, enabled: true }
+  - { type: native, id: list, group: documents, enabled: true }
+  - { type: native, id: glob, group: documents, enabled: true }
+  - { type: native, id: grep, group: documents, enabled: true }
+  - { type: native, id: notebook, group: investigation, enabled: true }
+  - { type: native, id: cite_passage, group: investigation, enabled: true }
+  - { type: native, id: delegate, group: investigation, enabled: true }
+  - { type: native, id: search_sources, group: public, enabled: true }
+  - { type: native, id: fetch_source, group: public, enabled: true }
+  - { type: native, id: extract_pdf, group: public, enabled: true }
+  - { type: native, id: analyze_data, group: analysis, enabled: true }

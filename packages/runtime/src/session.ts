@@ -1,9 +1,11 @@
 import { createRequire } from "node:module";
 import { isDeepStrictEqual } from "node:util";
-import type { HarnessTool, LoadedHarness, Result, VerificationCheck } from "@arcbase/core";
+import { isBuiltinToolId, isReadOnlyTool, type HarnessTool, type LoadedHarness, type Result, type VerificationCheck } from "@arcbase/core";
 import semver from "semver";
 import { createTask } from "./task.js";
 import type { ContextDocument } from "./retrieval.js";
+import type { ToolRegistry } from "./tools/registry.js";
+import type { ToolOutput } from "./execution.js";
 import { createContextBudget, type TokenCounter, type TokenEncoding } from "./context.js";
 import { createInstructionAssembler, type SystemInstructionResult } from "./prompt.js";
 import { createSessionMemory, validSessionMemoryOptions, type SessionMemory, type SessionMemoryOptions } from "./session-memory.js";
@@ -11,12 +13,17 @@ import { createSessionMemory, validSessionMemoryOptions, type SessionMemory, typ
 const { version }: { version: string } = createRequire(import.meta.url)("../package.json");
 
 export interface RuntimeSupport {
+  readonly readPage?: {
+    (path: string, text: string, offset: number): ToolOutput;
+    readonly version?: (path: string) => string | undefined;
+  };
+  readonly toolRegistry?: ToolRegistry;
   readonly contextCatalog?: readonly ContextDocument[];
   readonly sessionMemory?: SessionMemoryOptions;
   readonly countTokens?: TokenCounter;
   readonly tokenEncoding?: TokenEncoding;
   readonly capabilities: ReadonlySet<string>;
-  readonly isReadOnlyTool: (tool: HarnessTool) => boolean;
+  readonly isReadOnlyTool: typeof isReadOnlyTool;
 }
 
 export interface SessionError {
@@ -26,10 +33,13 @@ export interface SessionError {
 }
 
 export interface HarnessSession {
+  readonly readPage?: NonNullable<RuntimeSupport["readPage"]>;
   readonly harness: LoadedHarness;
   readonly mode: string;
   readonly readOnly: boolean;
+  readonly permitsReadOnlyTool: (tool: HarnessTool) => boolean;
   readonly tools: readonly HarnessTool[];
+  readonly toolRegistry?: ToolRegistry;
   readonly task: ReturnType<typeof createTask>;
   readonly context: ReturnType<typeof createContextBudget>;
   readonly memory?: SessionMemory;
@@ -72,13 +82,15 @@ export function createReadOnlyChildSession(
   hasAccess: () => boolean,
 ): Result<HarnessSession, { error: SessionError }> {
   const capabilities = capabilitiesBySession.get(parent);
-  if (!capabilities || parent.readOnly || harness.domain.modes[mode]?.readOnly !== true) {
+  if (!capabilities || (parent.readOnly && !parent.tools.some(tool => tool.id === "delegate")) ||
+      harness.domain.modes[mode]?.readOnly !== true) {
     return { success: false, error: { code: "UNSAFE_TOOL", message: "Delegation requires a read-only child mode." } };
   }
   return initializeSession(harness, mode, {
     capabilities,
     countTokens: parent.context.countTokens,
-    isReadOnlyTool,
+    ...(parent.readPage && { readPage: parent.readPage }),
+    isReadOnlyTool: tool => isReadOnlyTool(tool) && (!parent.readOnly || parent.permitsReadOnlyTool(tool)),
   }, { session: parent, hasAccess });
 }
 
@@ -125,10 +137,26 @@ function initializeSession(
 
   const allowed = new Set(selected.tools);
   const parentTools = parent && new Set(parent.session.tools.filter(tool => tool.enabled && tool.type === "native").map(tool => tool.id));
-  const tools = harness.tools.filter(tool => tool.enabled && allowed.has(tool.id) && (!parentTools || parentTools.has(tool.id)));
+  const registry = support?.toolRegistry;
+  const tools = harness.tools.filter(tool => {
+    if (!tool.enabled || !allowed.has(tool.id) || (parentTools && !parentTools.has(tool.id))) return false;
+    return tool.type !== "native" || !tool.optional || isBuiltinToolId(tool.id) || !!registry?.get(tool.id);
+  });
+
+  function permitsReadOnlyTool(tool: HarnessTool): boolean {
+    const approvedReadOnly = tool.id === "delegate"
+      ? !parent && support?.capabilities.has("read-only-delegation") === true
+      : registry?.get(tool.id)?.readOnly;
+    if (!isReadOnlyTool(tool, approvedReadOnly)) return false;
+    try {
+      return !support || support.isReadOnlyTool(tool, approvedReadOnly) === true;
+    } catch {
+      return false;
+    }
+  }
 
   if (selected.readOnly) {
-    const unsafe = tools.find(tool => support?.isReadOnlyTool(tool) !== true);
+    const unsafe = tools.find(tool => !permitsReadOnlyTool(tool));
     if (unsafe) {
       return {
         success: false,
@@ -160,7 +188,10 @@ function initializeSession(
     harness,
     mode,
     readOnly: selected.readOnly,
+    ...(selected.readOnly && support?.readPage && { readPage: support.readPage }),
+    permitsReadOnlyTool,
     tools,
+    ...(support?.toolRegistry && { toolRegistry: support.toolRegistry }),
     task,
     context: createContextBudget(
       harness, task, assembleSystemInstructions, countTokens, tokenEncoding, support?.contextCatalog, promptCaching, memory,

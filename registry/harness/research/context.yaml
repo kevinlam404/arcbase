@@ -1,0 +1,75 @@
+sources:
+  - id: system-instructions
+    layer: system
+    priority: 100
+    maxTokens: 1500
+    required: true
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: active-task
+    layer: task
+    priority: 100
+    maxTokens: 3500
+    required: true
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: tool-definitions
+    layer: tools
+    priority: 90
+    maxTokens: 3500
+    required: true
+    retrieval: static
+    loading: eager
+    disclosure: full
+
+  - id: recent-tool-results
+    layer: history
+    priority: 80
+    maxTokens: 4500
+    required: false
+    retrieval: recency
+    loading: relevant
+    disclosure: full
+
+  - id: session-history
+    layer: history
+    priority: 70
+    maxTokens: 4500
+    required: false
+    retrieval: hybrid
+    loading: relevant
+    disclosure: summary
+
+reservedOutputTokens: 4000
+
+compaction:
+  enabled: true
+  threshold: 0.8
+  strategies:
+    - deduplicate
+    - clear-tool-results
+    - prune-irrelevant
+    - summarize-history
+  preserveRecentTurns: 4
+  preserveSources:
+    - system-instructions
+    - active-task
+    - tool-definitions
+
+toolOutput:
+  maxTokens: 3500
+  defaultDetail: concise
+  pagination: true
+  preserveErrors: true
+
+integrity:
+  trackProvenance: true
+  separateInstructionsFromData: true
+  detectConflicts: true
+  filterSensitiveData: true
+  deduplicateSources: true
+

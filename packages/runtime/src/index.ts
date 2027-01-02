@@ -1,3 +1,5 @@
+export { containsCredential } from "./sensitive-data.js";
+export { getRuntimeMetrics, type RuntimeMetrics } from "./metrics.js";
 export {
   createSession,
   sessionChecks,
@@ -19,7 +21,7 @@ export {
   createDeepSeekProvider, createGrokProvider, createKimiProvider, createMuseProvider, type ResponsesProviderOptions,
 } from "./model/responses.js";
 export type { ModelIncompleteReason, ModelPricing, ModelProvider, ModelProviderResult, ModelReply, ModelRequest, ModelToolCall } from "./model/provider.js";
-export type { ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
+export type { EligibleTool, ToolEligibilityResult, ToolSelection, ToolDefinition, ToolDefinitionResult } from "./tool-definitions.js";
 export type { CompactionOptions, ContextPart, ContextReservation, TokenCounter, TokenEncoding, TokenUsage } from "./context.js";
 export type { HistorySummary, HistorySummarizer, MemoryCandidate, SummaryExcerpt, SummarySlot } from "./compaction.js";
 export { createContextCompactTool } from "./tools/context-compact.js";
@@ -36,6 +38,7 @@ export {
 } from "./verification.js";
 export type { StopReason } from "./task.js";
 export { createFileTools } from "./tools/filesystem.js";
+export { createToolRegistry, createSessionTools, type ToolRegistration, type ToolRegistry } from "./tools/registry.js";
 export { createCommandTool } from "./tools/command.js";
 export { listProcesses, type ProcessSnapshot } from "./tools/process.js";
 export type { CommandSandbox, SandboxEntry, SandboxProgress, SandboxRequest, SandboxResult, SandboxSnapshot } from "./tools/sandbox.js";

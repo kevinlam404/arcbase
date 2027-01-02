@@ -1,0 +1,21 @@
+schemaVersion: "1.0"
+id: harness/research
+name: Research
+type: harness
+version: "0.1.0"
+maturity: draft
+license: MIT
+description: Investigate documents and public literature with passage-level citations.
+components:
+  domain: domain.yaml
+  tools: tools.yaml
+  guardrails: guardrails.yaml
+  context: context.yaml
+  memory: memory.yaml
+  verification: verification.yaml
+requires:
+  runtime: ">=0.1.0"
+  capabilities: [tool-calling, policy-enforcement]
+  optionalCapabilities: [sandbox, prompt-caching, read-only-delegation]
+dependencies: []
+tags: [research, evidence, literature]

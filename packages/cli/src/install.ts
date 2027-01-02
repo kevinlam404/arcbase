@@ -97,6 +97,10 @@ async function readInstalledHarness(root: string, id: string) {
   }
   const installed = harness.data;
   const bundled = await loadHarness(bundledRegistry, id);
+  if (id === "harness/research" && installed.tools.some(tool => tool.id === "cite_passage") &&
+      (!bundled.success || !isDeepStrictEqual(installed, bundled.data))) {
+    throw new HarnessInstallationError("Bundled research tools require the original research configuration.");
+  }
   if (!bundled.success || bundled.data.manifest.version !== installed.manifest.version ||
       bundled.data.domain.id !== installed.domain.id) return installed;
 

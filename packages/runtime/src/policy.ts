@@ -13,8 +13,10 @@ export function evaluatePolicy(
   actions: readonly string[],
 ): PolicyEffect {
   const tool = session.tools.find(tool => tool.id === toolId);
-  if (!tool?.enabled) return "deny";
-  return matchPolicy(session, toolId, tool.group, actions, true);
+  if (!tool?.enabled || (session.readOnly && !session.permitsReadOnlyTool(tool))) return "deny";
+  const registered = tool.type === "native" && session.toolRegistry?.get(toolId);
+  const requested = registered && registered.actions !== actions ? [...registered.actions, ...actions] : actions;
+  return matchPolicy(session, toolId, tool.group, requested, true);
 }
 
 export function evaluateVerificationPolicy(

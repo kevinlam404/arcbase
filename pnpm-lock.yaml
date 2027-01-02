@@ -49,6 +49,9 @@ importers:
       '@arcbase/core':
         specifier: workspace:*
         version: link:../core
+      '@arcbase/validator':
+        specifier: workspace:*
+        version: link:../validator
       gpt-tokenizer:
         specifier: 4.1.2
         version: 4.1.2

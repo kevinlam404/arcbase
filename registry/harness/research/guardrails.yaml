@@ -1,0 +1,40 @@
+defaultEffect: deny
+policies:
+  - id: local-documents
+    target: { type: group, id: documents }
+    effect: allow
+  - id: session-investigation
+    target: { type: group, id: investigation }
+    effect: allow
+  - id: allow-explorer
+    target: { type: action, id: agent.explore }
+    effect: allow
+  - id: approve-public-requests
+    target: { type: group, id: public }
+    effect: require-approval
+    approver: owner
+  - id: approve-analysis
+    target: { type: group, id: analysis }
+    effect: require-approval
+    approver: owner
+resources:
+  maxTurns: 20
+  maxToolCalls: 36
+  maxRepeatedFailures: 3
+  taskTimeoutMs: 300000
+  maxInputTokens: 100000
+  maxOutputTokens: 16000
+  maxContextTokens: 32000
+  maxToolOutputBytes: 16384
+  maxCostUsd: 3
+controls:
+  filesystem:
+    scope: workspace
+    deniedReadPaths: ["**/.git/**", "**/.arcbase/**", "**/.env*", "**/*.pem", "**/*.key", "**/.ssh/**", "**/.aws/**", "**/.npmrc", "**/*credentials*", "**/*secret*", "**/node_modules/**"]
+    maxFileSizeBytes: 1048576
+  search:
+    maxResults: 25
+    maxEntries: 10000
+    maxFiles: 500
+    maxScanBytes: 4194304
+    maxSnippetLength: 200

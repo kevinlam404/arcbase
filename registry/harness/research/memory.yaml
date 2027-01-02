@@ -1,0 +1,23 @@
+scopes:
+  session: { enabled: false, writeMode: disabled }
+  user: { enabled: false, writeMode: disabled }
+  project: { enabled: false, writeMode: disabled }
+  organization:
+    enabled: false
+    writeMode: disabled
+
+retrieval: []
+
+maintenance:
+  trigger: session-end
+  pruneExpired: true
+  reviewAfterDays: 30
+  onConflict: require-review
+
+integrity:
+  validateBeforeWrite: true
+  excludeSecrets: true
+  isolateScopes: true
+  requireVerifiedSources: true
+  injectAsData: true
+

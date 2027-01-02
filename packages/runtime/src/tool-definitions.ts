@@ -1,3 +1,4 @@
+import type { ToolExposure } from "@arcbase/core";
 import type { ContextPart } from "./context.js";
 import type { ToolHandler, ToolWorkspace } from "./execution.js";
 import { evaluatePolicy } from "./policy.js";
@@ -14,6 +15,22 @@ export interface ToolDefinition {
     readonly additionalProperties: false;
   };
 }
+
+export interface ToolSelection {
+  readonly adaptive?: readonly string[];
+  readonly onDemand?: readonly string[];
+}
+
+export interface EligibleTool {
+  readonly id: string;
+  readonly group: string;
+  readonly exposure: ToolExposure;
+  readonly definition: ToolDefinition;
+}
+
+export type ToolEligibilityResult =
+  | { readonly success: true; readonly tools: readonly EligibleTool[] }
+  | { readonly success: false; readonly error: StopReason | "WORKTREE_CONFLICT" };
 
 export type ToolDefinitionResult =
   | { readonly success: true; readonly data: ContextPart; readonly definitions: readonly ToolDefinition[]; readonly tokens: number }
@@ -46,7 +63,7 @@ export function defineTool(
   return { name, description, parameters: { type: "object", properties, required, additionalProperties: false } };
 }
 
-function freezeSchema(value: object) {
+export function freezeSchema(value: object) {
   for (const field of Object.values(value)) {
     if (field && typeof field === "object") freezeSchema(field);
   }
@@ -57,27 +74,20 @@ export function toolPartReceipt(part: ContextPart) {
   return issued.get(part);
 }
 
-export function assembleToolDefinitions(
+export function getEligibleTools(
   session: HarnessSession,
   handlers: ReadonlyMap<string, ToolHandler>,
   canApprove: boolean,
   resolveWorkspace: () => ToolWorkspace | undefined,
-): ToolDefinitionResult {
+): ToolEligibilityResult {
   const stopped = session.task.stopReason();
   if (stopped) return { success: false, error: stopped };
   const workspace = resolveWorkspace();
   if (workspace === undefined) return { success: false, error: "WORKTREE_CONFLICT" };
-  const source = session.context.toolSource;
-  if (!source) return { success: false, error: "INVALID_TOOL_SOURCE" };
-
-  function available() {
-    const definitions: ToolDefinition[] = [];
-    if (taskActivity(session.task).agentLoop === "reporting") return definitions;
-    const { usage, harness } = session;
-    const limits = harness.guardrails.resources;
-    if (usage.toolCalls >= limits.maxToolCalls || usage.consecutiveFailures >= limits.maxRepeatedFailures) {
-      return definitions;
-    }
+  const tools: EligibleTool[] = [];
+  const { usage, harness } = session;
+  const limits = harness.guardrails.resources;
+  if (usage.toolCalls < limits.maxToolCalls && usage.consecutiveFailures < limits.maxRepeatedFailures) {
     for (const tool of session.tools) {
       if (!tool.enabled || tool.type !== "native") continue;
       const handler = handlers.get(tool.id);
@@ -85,12 +95,55 @@ export function assembleToolDefinitions(
       const decision = evaluatePolicy(session, tool.id, []);
       if (decision === "deny" || (decision === "require-approval" && !canApprove)) continue;
       const definition = descriptions.get(handler)?.(canApprove);
-      if (definition) definitions.push(definition);
+      if (!definition || definition.name !== tool.id) continue;
+      if (!Object.isFrozen(definition)) freezeSchema(definition);
+      const exposure = Object.freeze(tool.exposure ? { ...tool.exposure } : { strategy: "always" as const });
+      tools.push(Object.freeze({ id: tool.id, group: tool.group, exposure, definition }));
     }
-    return definitions;
+  }
+  const interrupted = session.task.stopReason();
+  if (interrupted) return { success: false, error: interrupted };
+  if (resolveWorkspace() !== workspace) return { success: false, error: "WORKTREE_CONFLICT" };
+  return { success: true, tools: Object.freeze(tools) };
+}
+
+function validSelection(value: ToolSelection) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.keys(value).every(key => key === "adaptive" || key === "onDemand") &&
+    [value.adaptive, value.onDemand].every(ids => ids === undefined ||
+      (Array.isArray(ids) && ids.every(id => typeof id === "string" && id.trim().length > 0)));
+}
+
+export function assembleToolDefinitions(
+  session: HarnessSession,
+  handlers: ReadonlyMap<string, ToolHandler>,
+  eligibility: () => ToolEligibilityResult,
+  resolveWorkspace: () => ToolWorkspace | undefined,
+  selection?: ToolSelection,
+): ToolDefinitionResult {
+  const inventory = eligibility();
+  if (!inventory.success) return inventory;
+  const workspace = resolveWorkspace();
+  if (workspace === undefined) return { success: false, error: "WORKTREE_CONFLICT" };
+  const source = session.context.toolSource;
+  if (!source || (selection !== undefined && !validSelection(selection))) {
+    return { success: false, error: "INVALID_TOOL_SOURCE" };
   }
 
-  const definitions = available();
+  const adaptive = selection?.adaptive === undefined ? undefined : new Set(selection.adaptive);
+  const onDemand = new Set(selection?.onDemand);
+  function exposed(tools: readonly EligibleTool[]) {
+    if (taskActivity(session.task).agentLoop === "reporting") return [];
+    return tools.filter(({ id, exposure }) => {
+      switch (exposure.strategy) {
+        case "always": return true;
+        case "adaptive": return adaptive === undefined || adaptive.has(id);
+        case "on-demand": return onDemand.has(id);
+      }
+    }).map(tool => tool.definition);
+  }
+
+  const definitions = exposed(inventory.tools);
   const bound = definitions.map(({ name }) => handlers.get(name));
   const text = JSON.stringify(definitions);
   let tokens: number;
@@ -103,15 +156,18 @@ export function assembleToolDefinitions(
   if (interrupted) return { success: false, error: interrupted };
   if (resolveWorkspace() !== workspace) return { success: false, error: "WORKTREE_CONFLICT" };
   if (tokens > source.maxTokens) return { success: false, error: "SOURCE_LIMIT" };
-  freezeSchema(definitions);
+  Object.freeze(definitions);
   const data = Object.freeze({ sourceId: source.id, text, kind: "text" });
   issued.set(data, {
     workspace,
     tokens,
     definitions,
-    isCurrent: task => session.task === task && resolveWorkspace() === workspace &&
-      definitions.every(({ name }, i) => handlers.get(name) === bound[i]) &&
-      JSON.stringify(available()) === text,
+    isCurrent(task) {
+      if (session.task !== task || resolveWorkspace() !== workspace ||
+          definitions.some(({ name }, i) => handlers.get(name) !== bound[i])) return false;
+      const current = eligibility();
+      return current.success && JSON.stringify(exposed(current.tools)) === text;
+    },
   });
   return Object.freeze({ success: true, data, definitions, tokens });
 }

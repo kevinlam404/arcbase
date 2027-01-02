@@ -12,13 +12,13 @@ import { worktreeChanges, type TaskWorktree } from "../worktree.js";
 const maxAssignmentLength = 2_000;
 const maxFindingsTokens = 1_200;
 
-type RunExplorer = (session: HarnessSession, assignment: string) => Promise<
+export type RunExplorer = (session: HarnessSession, assignment: string) => Promise<
   { readonly success: true; readonly text: string } | { readonly success: false; readonly error: string }
 >;
 
 function explorerAvailable(parent: HarnessSession) {
   const mode = parent.harness.domain.modes.explore;
-  return !parent.readOnly && mode?.readOnly === true && mode.tools.length > 0 &&
+  return mode?.readOnly === true && mode.tools.length > 0 &&
     mode.tools.every(isFileReader);
 }
 
@@ -60,9 +60,9 @@ function explorerSession(parent: HarnessSession, hasAccess: () => boolean) {
   return created.success ? created : { success: false, error: created.error.code } as const;
 }
 
-export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktree, runExplorer: RunExplorer) {
+export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktree | string, runExplorer: RunExplorer) {
   const toolId = "delegate";
-  const definition = defineTool(toolId, "Ask a read-only explorer a focused codebase question and receive evidence with file and line references.", {
+  const definition = defineTool(toolId, "Ask a read-only explorer a focused workspace question and receive evidence with file and line references.", {
     role: { type: "string", enum: ["explore"] },
     task: { type: "string", minLength: 1, maxLength: maxAssignmentLength },
   });
@@ -83,7 +83,7 @@ export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktre
         recheckAccess?.();
         if (activity.delegating || activity.active !== 1) throw new ToolRequestError("TASK_BUSY");
         if (!explorerAvailable(parent)) throw new ToolRequestError("TOOL_UNAVAILABLE");
-        worktreeChanges(worktree, parent);
+        if (typeof worktree !== "string") worktreeChanges(worktree, parent);
         const permissions = () => ({
           guardrails: parent.harness.guardrails,
           mode: parent.harness.domain.modes.explore,
@@ -94,7 +94,7 @@ export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktre
           if (signal.aborted || !isDeepStrictEqual(granted, permissions())) return false;
           try {
             recheckAccess?.();
-            worktreeChanges(worktree, parent);
+            if (typeof worktree !== "string") worktreeChanges(worktree, parent);
             return true;
           } catch {
             return false;
@@ -112,7 +112,7 @@ export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktre
           const result = await runExplorer(child, assignment);
           signal.throwIfAborted();
           recheckAccess?.();
-          worktreeChanges(worktree, parent);
+          if (typeof worktree !== "string") worktreeChanges(worktree, parent);
           if (!isDeepStrictEqual(granted, permissions())) {
             return { role: "explore", status: "blocked", error: "POLICY_DENIED" };
           }
@@ -138,5 +138,6 @@ export function createDelegateTool(parent: HarnessSession, worktree: TaskWorktre
       },
     };
   };
-  return bindTool(prepare, { session: parent, toolId, worktree }, () => explorerAvailable(parent) ? definition : undefined);
+  const binding = typeof worktree === "string" ? { session: parent, toolId } : { session: parent, toolId, worktree };
+  return bindTool(prepare, binding, () => explorerAvailable(parent) ? definition : undefined);
 }

@@ -6,6 +6,7 @@ export interface ModelRequest {
   readonly instructions: string;
   readonly input: readonly ContextPart[];
   readonly tools: readonly ToolDefinition[];
+  readonly reporting?: boolean;
   readonly maxOutputTokens: number;
   readonly promptCacheKey?: string;
   readonly toolCallHistory?: readonly (readonly ModelToolCall[])[];
